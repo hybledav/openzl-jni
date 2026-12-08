@@ -177,13 +177,13 @@ try (var buffers = OpenZLBufferManager.builder().build();
 
 `OpenZLCompressor.maxCompressedSize(int)` exposes `ZL_compressBound`, handy when sizing direct buffers.
 
-Return each managed buffer on the thread that borrowed it, using the exact
+Return each pooled buffer on the thread that borrowed it, using the exact
 object returned by the manager. Views and foreign buffers are ignored, and an
 already pooled buffer cannot be inserted twice. Stop using a buffer after
-returning it. Managed compression/decompression return their destination to the
-pool if an operation fails. Closing the manager clears the calling thread's
-cache; direct storage is reclaimed by normal JVM cleanup after references are
-released. See the [managed compression validation](docs/MANAGED_COMPRESSION.md).
+returning it. The pooled compression and decompression overloads return their
+destination to the pool if an operation fails. Closing the manager clears the
+calling thread's cache. Normal JVM cleanup reclaims direct storage after
+references are released. See the [buffer pool validation](docs/BUFFER_POOL_VALIDATION.md).
 
 ---
 

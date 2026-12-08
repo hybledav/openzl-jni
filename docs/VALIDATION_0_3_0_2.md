@@ -27,11 +27,9 @@ with exactly `pkg:maven/io.github.hybledav/openzl-jni@0.3.0-2`. Before publishin
 
 - All six staged JARs passed archive/license verification, including sources,
   Javadoc and all three native classifiers; the release POM version was checked.
-- The staged Linux binaries passed 100 managed round trips, mixed typed-stream
+- The staged Linux binaries passed 100 pooled-buffer round trips, mixed typed-stream
   compression/decompression and configured-LZ compression on Java 25, with JNI
   checking and illegal native access denied unless explicitly enabled.
-- Managed gRPC Compression commit `6dea908` passed its full **48-test** reactor
-  suite against those exact staged artifacts on Java 21 with `-Xcheck:jni`.
 
 The deployment was then published through Sonatype's Publisher API and reached
 `PUBLISHED`. All seven primary files (six JARs and the POM) were downloaded from Maven Central and matched
@@ -44,7 +42,7 @@ were backed up.
 These smoke checks validate the downloaded Linux artifact; native Java 25 tests
 on macOS and Windows were not performed. The local sanitizer results and their
 limits are recorded in [the Java 25 guide](JAVA_25.md) and
-[managed buffer validation](MANAGED_COMPRESSION.md).
+[buffer pool validation](BUFFER_POOL_VALIDATION.md).
 
 ## Public artifact SHA-256
 
@@ -58,5 +56,5 @@ limits are recorded in [the Java 25 guide](JAVA_25.md) and
 5d7d741f012cdae9d9f80471a3044aded57c4788fc795ec02fef6e38bc089a08  openzl-jni-0.3.0-2-windows_amd64.jar
 ```
 
-Full workflow metadata, artifact manifests and consumer logs are retained locally
+Full workflow metadata, artifact manifests and validation logs are retained locally
 under `.cache/release032/`. No credentials are stored in the release evidence.

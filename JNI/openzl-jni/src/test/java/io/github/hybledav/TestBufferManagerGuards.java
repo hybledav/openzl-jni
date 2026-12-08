@@ -35,11 +35,11 @@ class TestBufferManagerGuards {
             ByteBuffer foreign = ByteBuffer.allocateDirect(32);
             buffers.release(foreign); // Should be ignored without throwing.
 
-            ByteBuffer managed = buffers.acquire(32);
-            buffers.release(managed);
+            ByteBuffer pooled = buffers.acquire(32);
+            buffers.release(pooled);
 
             ByteBuffer again = buffers.acquire(32);
-            assertSame(managed, again, "Managed buffer should round-trip through the cache");
+            assertSame(pooled, again, "Pooled buffer should round-trip through the cache");
             buffers.release(again);
         }
     }
@@ -50,8 +50,8 @@ class TestBufferManagerGuards {
                 .minimumCapacity(16)
                 .alignment(8)
                 .build()) {
-            ByteBuffer managed = buffers.acquire(16);
-            buffers.release(managed);
+            ByteBuffer pooled = buffers.acquire(16);
+            buffers.release(pooled);
 
             Object poolState = currentPoolState(buffers);
             Method release = poolState.getClass().getDeclaredMethod("release", ByteBuffer.class);
