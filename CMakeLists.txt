@@ -25,13 +25,12 @@ string(STRIP "${OPENZL_JNI_VERSION}" OPENZL_JNI_VERSION)
 if(NOT OPENZL_JNI_VERSION MATCHES "^((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*))-[1-9][0-9]*$")
   message(FATAL_ERROR "Expected MAJOR.MINOR.PATCH-N in cmake/release-version.txt, got '${OPENZL_JNI_VERSION}'")
 endif()
-set(OPENZL_VERSION "${CMAKE_MATCH_1}")
 
 FetchContent_Declare(
   openzl
-  GIT_REPOSITORY https://github.com/facebook/openzl.git
-  GIT_TAG v${OPENZL_VERSION}
-  GIT_SHALLOW TRUE
+  # OpenZL v0.3.0 with the extracted structured Protobuf codec.
+  GIT_REPOSITORY https://github.com/hybledav/openzl-native.git
+  GIT_TAG ff1f76d94a62812f956ace215f586d28991647e2
   GIT_PROGRESS TRUE
   GIT_SUBMODULES ""        
   GIT_SUBMODULES_RECURSE TRUE
