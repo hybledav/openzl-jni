@@ -1,6 +1,6 @@
-# Managed compression validation (0.3.0-2)
+# Buffer pool validation (0.3.0-2)
 
-The managed path is `compress(ByteBuffer, OpenZLBufferManager)` and its matching
+The pooled-buffer path is `compress(ByteBuffer, OpenZLBufferManager)` and its matching
 decompression overload. Testing on Java 25 found pool correctness issues that
 also reproduce on Java 21. They are not a Java 25 JNI regression.
 
@@ -37,7 +37,7 @@ access denied:
 - After the fix: **245 tests pass** on Java 11, Java 21 and Java 25, and in the
   Java 25 ASan/UBSan suite. All runs use `-Xcheck:jni` and a **128 MiB direct-memory
   limit**. The instrumented JVM's native-library hash and ASan runtime are checked.
-- Each suite includes **10,000 managed round trips across four worker contexts**
+- Each suite includes **10,000 pooled-buffer round trips across four worker contexts**
   and **200 short-lived tasks**. The latter run on virtual threads on Java 21/25
   and on platform threads on Java 11.
 - Payloads include empty input, boundary sizes, random and repetitive data,
@@ -45,8 +45,8 @@ access denied:
   enabled/disabled, read-only sources, nonzero positions and buffer reuse.
 - Deterministic failure tests verify destination reuse and source cursors after
   native compression failures, corrupted-frame decoding, a missing dictionary
-  provider result and closed-compressor calls. Dictionary-backed managed
-  compression/decompression and recovery are exercised with a real trained bundle.
+  provider result and closed-compressor calls. Dictionary-backed compression and
+  decompression with pooled buffers use a real trained bundle.
 - Foreign buffers, views, duplicate returns, cross-thread returns, and late
   returns after pool clearing are checked by identity and content assertions.
 - Separate Java 11 and Java 25 JVMs each allocate and abandon **256 MiB** of
@@ -61,6 +61,4 @@ No JNI checking diagnostics or sanitizer findings were observed. The existing
 These fixes are published in `0.3.0-2`. No coverage gate was added. See the
 [completed cross-platform release validation](VALIDATION_0_3_0_2.md).
 
-The regression tests are in `TestManagedCompression` and
-`TestDictionaryBundleProvider`. Local logs, artifact hashes and reproduction
-details are retained under `.cache/managed-compression/`.
+The regression tests are in `TestPooledBuffers` and `TestDictionaryBundleProvider`.

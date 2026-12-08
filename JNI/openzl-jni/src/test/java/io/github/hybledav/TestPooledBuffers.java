@@ -9,7 +9,7 @@ import java.util.Random;
 import java.util.concurrent.*;
 import static org.junit.jupiter.api.Assertions.*;
 
-class TestManagedCompression {
+class TestPooledBuffers {
     private static byte[] data(int length) {
         byte[] bytes = new byte[length];
         for (int i = 0; i < length; i++) bytes[i] = (byte)(i % 31);
@@ -49,7 +49,7 @@ class TestManagedCompression {
             buffers.release(first); buffers.release(second);
         }
     }
-    @Test void failedManagedCompressionReturnsItsDestinationAndKeepsSourceCursor() {
+    @Test void failedPooledCompressionReturnsItsDestinationAndKeepsSourceCursor() {
         try (OpenZLBufferManager buffers = OpenZLBufferManager.builder().minimumCapacity(32).build();
              OpenZLCompressor c = new OpenZLCompressor(OpenZLGraph.NUMERIC)) {
             ByteBuffer source = ByteBuffer.allocateDirect(1030); source.position(3); source.put(data(1024)); source.flip().position(3);
@@ -67,7 +67,7 @@ class TestManagedCompression {
             buffers.release(frame); buffers.release(output);
         }
     }
-    @Test void failedManagedDecompressionReturnsItsDestinationAndRecovers() {
+    @Test void failedPooledDecompressionReturnsItsDestinationAndRecovers() {
         try (OpenZLBufferManager buffers = OpenZLBufferManager.builder().minimumCapacity(32).build();
              OpenZLCompressor c = new OpenZLCompressor(OpenZLGraph.STORE)) {
             byte[] frame = c.compress(data(1024)), corrupted = frame.clone(); corrupted[corrupted.length-1]^=1;

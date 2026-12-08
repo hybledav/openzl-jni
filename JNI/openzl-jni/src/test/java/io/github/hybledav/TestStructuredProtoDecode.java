@@ -66,7 +66,7 @@ class TestStructuredProtoDecode {
     }
 
     private static byte[] sample(boolean reordered) {
-        // The managed encoder's snapshot stores control streams followed by tagged value streams.
+        // A structured snapshot stores control streams followed by tagged value streams.
         int stop = 0, number = 5, text = 9, nested = 10;
         int[] ids = reordered ? new int[] {1, 2, 1, 1, 2, 2} : new int[] {1, 1, 2, 1, 2, 2};
         int[] types = reordered ? new int[] {nested, number, text, stop, text, number, stop, text, stop}
@@ -105,7 +105,7 @@ class TestStructuredProtoDecode {
     }
 }
 
-// Test-only declarations for JNI entry points used by managed compression.
+// Test-only declarations for the structured protobuf JNI entry points.
 final class OpenZLStructuredProtoBridge {
     static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String type);
     static native byte[] decompressStructuredNative(byte[] frame, String type);
