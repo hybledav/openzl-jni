@@ -1749,23 +1749,32 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
 
 // Repeated submessages with optional fixed-width and text fields can be written
 // directly in canonical field order. Other schemas still use protobuf reflection.
-bool supportsDirectStructuredWire(const google::protobuf::Descriptor& descriptor, unsigned depth)
+unsigned directStructuredWireDepth(const google::protobuf::Descriptor& descriptor,
+        unsigned remainingDepth, std::unordered_map<const google::protobuf::Descriptor*, unsigned>& depths)
 {
     using Field = google::protobuf::FieldDescriptor;
-    if (depth == 16 || descriptor.extension_range_count() != 0 || descriptor.real_oneof_decl_count() != 0) {
-        return false;
+    if (remainingDepth == 0 || descriptor.extension_range_count() != 0 || descriptor.real_oneof_decl_count() != 0) {
+        return 0;
     }
+    // Zero is also the in-progress marker, so recursive descriptors use reflection.
+    auto [entry, inserted] = depths.try_emplace(&descriptor, 0);
+    if (!inserted) {
+        return entry->second <= remainingDepth ? entry->second : 0;
+    }
+    unsigned depth = 1;
     for (int i = 0; i < descriptor.field_count(); ++i) {
         const auto* field = descriptor.field(i);
         if (field->is_required() || field->is_map()) {
-            return false;
+            return 0;
         }
         if (field->type() == Field::TYPE_MESSAGE) {
-            if (!supportsDirectStructuredWire(*field->message_type(), depth + 1)) {
-                return false;
+            unsigned childDepth = directStructuredWireDepth(*field->message_type(), remainingDepth - 1, depths);
+            if (childDepth == 0) {
+                return 0;
             }
+            depth = std::max(depth, childDepth + 1);
         } else if (!field->has_presence()) {
-            return false;
+            return 0;
         } else {
             switch (field->type()) {
                 case Field::TYPE_DOUBLE:
@@ -1778,11 +1787,12 @@ bool supportsDirectStructuredWire(const google::protobuf::Descriptor& descriptor
                 case Field::TYPE_BYTES:
                     break;
                 default:
-                    return false;
+                    return 0;
             }
         }
     }
-    return true;
+    depths.at(&descriptor) = depth;
+    return depth;
 }
 
 void appendStructuredVarint(std::string& wire, uint32_t value)
@@ -1900,11 +1910,15 @@ jbyteArray decompressStructuredPayload(
         thread_local std::unordered_map<const google::protobuf::Descriptor*, bool> directWireSupport;
         auto [supported, inserted] = directWireSupport.try_emplace(&descriptor, false);
         if (inserted) {
-            supported->second = supportsDirectStructuredWire(descriptor, 0);
+            std::unordered_map<const google::protobuf::Descriptor*, unsigned> depths;
+            supported->second = directStructuredWireDepth(descriptor, 16, depths) != 0;
         }
         std::string proto;
         if (supported->second) {
             if (writeDirectStructuredWire(descriptor, frame, kStructuredRootPathHash, proto)) {
+                if (proto.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+                    throw std::runtime_error("Failed to serialize structured protobuf message");
+                }
                 return makeByteArray(env, proto);
             }
             frame = indexStructuredOutputs(outputs);
