@@ -140,7 +140,7 @@ class TestPooledBuffers {
             }
         }
     }
-    @Test void tenThousandManagedRoundTripsAcrossFourIndependentContexts() throws Exception {
+    @Test void tenThousandPooledRoundTripsAcrossFourIndependentContexts() throws Exception {
         try(OpenZLBufferManager buffers=OpenZLBufferManager.builder().minimumCapacity(64).alignment(16).build()) {
             ExecutorService workers=Executors.newFixedThreadPool(4);
             Set<ByteBuffer> inUse=Collections.synchronizedSet(Collections.newSetFromMap(new IdentityHashMap<>()));
@@ -163,7 +163,7 @@ class TestPooledBuffers {
             }finally{workers.shutdownNow();}
         }
     }
-    @Test void shortLivedTasksCanUseManagedBuffersOnVirtualThreads() throws Exception {
+    @Test void shortLivedTasksCanUsePooledBuffersOnVirtualThreads() throws Exception {
         ExecutorService workers;
         if(Runtime.version().feature()>=21) {
             workers=(ExecutorService)Executors.class.getMethod("newVirtualThreadPerTaskExecutor").invoke(null);

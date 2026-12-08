@@ -98,7 +98,7 @@ final class TestBufferManager {
     }
 
     @Test
-    void managedConvenienceRoundTrip() {
+    void pooledConvenienceRoundTrip() {
         byte[] payload = "manager-convenience-roundtrip".getBytes(StandardCharsets.UTF_8);
         try (OpenZLBufferManager buffers = OpenZLBufferManager.builder().build();
                 OpenZLCompressor compressor = new OpenZLCompressor()) {

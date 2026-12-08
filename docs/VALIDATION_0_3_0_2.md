@@ -30,8 +30,6 @@ with exactly `pkg:maven/io.github.hybledav/openzl-jni@0.3.0-2`. Before publishin
 - The staged Linux binaries passed 100 pooled-buffer round trips, mixed typed-stream
   compression/decompression and configured-LZ compression on Java 25, with JNI
   checking and illegal native access denied unless explicitly enabled.
-- A downstream integration suite passed all **48 tests** against the staged
-  artifacts on Java 21 with `-Xcheck:jni`.
 
 The deployment was then published through Sonatype's Publisher API and reached
 `PUBLISHED`. All seven primary files (six JARs and the POM) were downloaded from Maven Central and matched
@@ -58,5 +56,5 @@ limits are recorded in [the Java 25 guide](JAVA_25.md) and
 5d7d741f012cdae9d9f80471a3044aded57c4788fc795ec02fef6e38bc089a08  openzl-jni-0.3.0-2-windows_amd64.jar
 ```
 
-Full workflow metadata, artifact manifests and consumer logs are retained locally
+Full workflow metadata, artifact manifests and validation logs are retained locally
 under `.cache/release032/`. No credentials are stored in the release evidence.

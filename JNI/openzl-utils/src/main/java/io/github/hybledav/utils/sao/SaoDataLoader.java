@@ -25,19 +25,7 @@ public final class SaoDataLoader {
             return readFile(Path.of(env));
         }
 
-        for (Path candidate : List.of(
-                Path.of("..", "openzl-quarkus-grpc", "runtime", "src", "test", "resources", "openzl", "sao.bz2"),
-                Path.of("..", "openzl-quarkus-grpc", "demo-app", "src", "main", "resources", "openzl", "sao.bz2"),
-                Path.of("..", "openzl-quarkus-grpc", "integration-tests", "src", "test", "resources", "openzl", "sao.bz2"),
-                Path.of("openzl-quarkus-grpc", "runtime", "src", "test", "resources", "openzl", "sao.bz2"),
-                Path.of("openzl-quarkus-grpc", "demo-app", "src", "main", "resources", "openzl", "sao.bz2"),
-                Path.of("openzl-quarkus-grpc", "integration-tests", "src", "test", "resources", "openzl", "sao.bz2"))) {
-            if (Files.isRegularFile(candidate)) {
-                return readFile(candidate);
-            }
-        }
-
-        throw new IllegalStateException("Unable to locate SAO dataset. Use -Dsao.path=<path> or SILESIA_SAO_PATH.");
+        throw new IllegalStateException("Specify the SAO dataset with -Dsao.path=<path> or SILESIA_SAO_PATH.");
     }
 
     private static byte[] readFile(Path path) throws IOException {
