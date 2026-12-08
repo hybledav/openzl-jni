@@ -8,15 +8,15 @@ import com.google.protobuf.DynamicMessage;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
-import java.nio.charset.StandardCharsets;
+import java.nio.ReadOnlyBufferException;
 import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TestStructuredProtoDecode {
-    private static final int ROOT_HASH = 0x811c9dc5;
     private static final String LABEL = "líneas 🌍";
     private static final byte[] PAYLOAD = {0, (byte) 0xff, (byte) 0x80};
     private static final double NAN = Double.longBitsToDouble(0x7ff8000000000034L);
@@ -42,16 +42,30 @@ class TestStructuredProtoDecode {
                 .addRepeatedField(items, item(item, "", -0.0))
                 .setField(batch.findFieldByNumber(2), ByteString.copyFrom(PAYLOAD)).build().toByteArray();
 
-        OpenZLProtobuf.registerSchema(DescriptorProtos.FileDescriptorSet.newBuilder().addFile(file)
-                .build().toByteArray());
+        OpenZLProtobuf.registerSchema(batch);
         for (boolean reordered : new boolean[] {false, true}) {
-            byte[] frame = OpenZLStructuredProtoBridge.compressStructuredSampleNative(
-                    sample(reordered), null, batch.getFullName());
-            assertArrayEquals(expected, OpenZLStructuredProtoBridge.decompressStructuredNative(frame, batch.getFullName()));
+            var input = sample(reordered);
+            byte[] frame = OpenZLStructuredProtobuf.compress(input, null, batch);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+            byte[] fromSample = OpenZLStructuredProtobuf.compressSample(input.snapshot(), null, batch);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(fromSample, batch));
+
+            ByteBuffer output = ByteBuffer.allocateDirect(frame.length + 7);
+            output.position(7);
+            assertThrows(ReadOnlyBufferException.class, () ->
+                    OpenZLStructuredProtobuf.compressInto(input, null, batch, output.asReadOnlyBuffer()));
+            int written = OpenZLStructuredProtobuf.compressInto(input, null, batch, output);
+            assertTrue(written > 0);
+            assertEquals(7, output.position());
+            assertEquals(written, output.remaining());
+            byte[] direct = new byte[written];
+            output.get(direct);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(direct, batch));
+
             byte[] truncated = Arrays.copyOf(frame, frame.length - 1);
             assertThrows(IllegalStateException.class, () ->
-                    OpenZLStructuredProtoBridge.decompressStructuredNative(truncated, batch.getFullName()));
-            assertArrayEquals(expected, OpenZLStructuredProtoBridge.decompressStructuredNative(frame, batch.getFullName()));
+                    OpenZLStructuredProtobuf.decompress(truncated, batch));
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
         }
     }
 
@@ -65,48 +79,22 @@ class TestStructuredProtoDecode {
                 .setField(type.findFieldByNumber(2), value).build();
     }
 
-    private static byte[] sample(boolean reordered) {
-        // A structured snapshot stores control streams followed by tagged value streams.
-        int stop = 0, number = 5, text = 9, nested = 10;
-        int[] ids = reordered ? new int[] {1, 2, 1, 1, 2, 2} : new int[] {1, 1, 2, 1, 2, 2};
-        int[] types = reordered ? new int[] {nested, number, text, stop, text, number, stop, text, stop}
-                : new int[] {nested, text, number, stop, text, number, stop, text, stop};
-        byte[] labelBytes = LABEL.getBytes(StandardCharsets.UTF_8);
-        int[] lengths = {2, labelBytes.length, 0, PAYLOAD.length};
-        byte[] numbers = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).putDouble(NAN).putDouble(-0.0).array();
-        int headerInts = 4 + ids.length + types.length + lengths.length + 4 * 3;
-        var out = ByteBuffer.allocate(headerInts * Integer.BYTES + labelBytes.length + numbers.length
-                + PAYLOAD.length + 3 * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
-        out.putInt(ids.length * Integer.BYTES).putInt(types.length * Integer.BYTES)
-                .putInt(lengths.length * Integer.BYTES).putInt(3);
-        for (int id : ids) out.putInt(id);
-        for (int type : types) out.putInt(type);
-        for (int length : lengths) out.putInt(length);
-        int path = extend(ROOT_HASH, 1);
-        if (reordered) pack(out, extend(path, 2), number, numbers);
-        pack(out, extend(path, 1), text, labelBytes, labelBytes.length, 0);
-        if (!reordered) pack(out, extend(path, 2), number, numbers);
-        pack(out, extend(ROOT_HASH, 2), text, PAYLOAD, PAYLOAD.length);
-        return out.array();
+    private static OpenZLStructuredProtoInputs sample(boolean reordered) {
+        var inputs = new OpenZLStructuredProtoInputs();
+        int root = OpenZLStructuredProtoInputs.rootPathHash();
+        int path = OpenZLStructuredProtoInputs.extendPathHash(root, 1);
+        int labelTag = OpenZLStructuredProtoInputs.fieldTag(path, 1);
+        int valueTag = OpenZLStructuredProtoInputs.fieldTag(path, 2);
+        inputs.writeRepeatedMessageHeader(1, 2);
+        if (reordered) inputs.writeDoubleField(2, valueTag, NAN);
+        inputs.writeStringField(1, labelTag, LABEL);
+        if (!reordered) inputs.writeDoubleField(2, valueTag, NAN);
+        inputs.writeStop();
+        inputs.writeStringField(1, labelTag, "");
+        inputs.writeDoubleField(2, valueTag, -0.0);
+        inputs.writeStop();
+        inputs.writeBytesField(2, OpenZLStructuredProtoInputs.fieldTag(root, 2), ByteString.copyFrom(PAYLOAD));
+        inputs.writeStop();
+        return inputs;
     }
-
-    private static void pack(ByteBuffer out, int hash, int kind, byte[] values, int... lengths) {
-        int tag = hash & Integer.MAX_VALUE;
-        out.putInt(tag == 0 ? 1 : tag).putInt(kind).putInt(values.length)
-                .putInt(lengths.length * Integer.BYTES).put(values);
-        for (int length : lengths) out.putInt(length);
-    }
-
-    private static int extend(int path, int field) {
-        for (int shift = 0; shift < Integer.SIZE; shift += Byte.SIZE) {
-            path = (path ^ ((field >>> shift) & 0xff)) * 0x01000193;
-        }
-        return path;
-    }
-}
-
-// Test-only declarations for the structured protobuf JNI entry points.
-final class OpenZLStructuredProtoBridge {
-    static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String type);
-    static native byte[] decompressStructuredNative(byte[] frame, String type);
 }

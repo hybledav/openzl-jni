@@ -932,7 +932,7 @@ bool ensureStructuredJniRefs(JNIEnv* env)
         return true;
     }
 
-    jclass localInputs = env->FindClass("io/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs");
+    jclass localInputs = env->FindClass("io/github/hybledav/OpenZLStructuredProtoInputs");
     if (localInputs == nullptr) {
         return false;
     }
@@ -941,16 +941,16 @@ bool ensureStructuredJniRefs(JNIEnv* env)
     if (refs.inputsClass == nullptr) {
         return false;
     }
-    refs.fieldIdsField = env->GetFieldID(refs.inputsClass, "fieldIds", "Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator;");
-    refs.fieldTypesField = env->GetFieldID(refs.inputsClass, "fieldTypes", "Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator;");
-    refs.fieldLengthsField = env->GetFieldID(refs.inputsClass, "fieldLengths", "Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator;");
-    refs.fieldsField = env->GetFieldID(refs.inputsClass, "fields", "[Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$FieldStream;");
+    refs.fieldIdsField = env->GetFieldID(refs.inputsClass, "fieldIds", "Lio/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator;");
+    refs.fieldTypesField = env->GetFieldID(refs.inputsClass, "fieldTypes", "Lio/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator;");
+    refs.fieldLengthsField = env->GetFieldID(refs.inputsClass, "fieldLengths", "Lio/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator;");
+    refs.fieldsField = env->GetFieldID(refs.inputsClass, "fields", "[Lio/github/hybledav/OpenZLStructuredProtoInputs$FieldStream;");
     refs.fieldCountField = env->GetFieldID(refs.inputsClass, "fieldCount", "I");
     if (refs.fieldIdsField == nullptr || refs.fieldTypesField == nullptr || refs.fieldLengthsField == nullptr || refs.fieldsField == nullptr || refs.fieldCountField == nullptr) {
         return false;
     }
 
-    jclass localFieldStream = env->FindClass("io/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$FieldStream");
+    jclass localFieldStream = env->FindClass("io/github/hybledav/OpenZLStructuredProtoInputs$FieldStream");
     if (localFieldStream == nullptr) {
         return false;
     }
@@ -961,13 +961,13 @@ bool ensureStructuredJniRefs(JNIEnv* env)
     }
     refs.fieldStreamTagField = env->GetFieldID(refs.fieldStreamClass, "tag", "I");
     refs.fieldStreamKindField = env->GetFieldID(refs.fieldStreamClass, "kind", "I");
-    refs.fieldStreamDataField = env->GetFieldID(refs.fieldStreamClass, "data", "Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator;");
-    refs.fieldStreamLengthsField = env->GetFieldID(refs.fieldStreamClass, "lengths", "Lio/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator;");
+    refs.fieldStreamDataField = env->GetFieldID(refs.fieldStreamClass, "data", "Lio/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator;");
+    refs.fieldStreamLengthsField = env->GetFieldID(refs.fieldStreamClass, "lengths", "Lio/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator;");
     if (refs.fieldStreamTagField == nullptr || refs.fieldStreamKindField == nullptr || refs.fieldStreamDataField == nullptr || refs.fieldStreamLengthsField == nullptr) {
         return false;
     }
 
-    jclass localAccumulator = env->FindClass("io/github/hybledav/quarkus/grpc/OpenZLStructuredProtoInputs$ByteAccumulator");
+    jclass localAccumulator = env->FindClass("io/github/hybledav/OpenZLStructuredProtoInputs$ByteAccumulator");
     if (localAccumulator == nullptr) {
         return false;
     }
@@ -2270,7 +2270,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_s
     return out;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_compressStructuredNative(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredNative(
         JNIEnv* env,
         jclass,
         jobject structuredInputs,
@@ -2295,7 +2295,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     return compressStructuredPayload(env, structuredInputs, compressorBytes, typeName);
 }
 
-extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_compressStructuredIntoNative(
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredIntoNative(
         JNIEnv* env,
         jclass,
         jobject structuredInputs,
@@ -2377,7 +2377,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtoB
     }
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_decompressStructuredNative(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredNative(
         JNIEnv* env,
         jclass,
         jbyteArray payload,
@@ -2402,7 +2402,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     return decompressStructuredPayload(env, payload, typeName, *descriptor);
 }
 
-extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_trainStructuredNative(
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredNative(
         JNIEnv* env,
         jclass,
         jobjectArray samples,
@@ -2509,7 +2509,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
     }
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_compressStructuredSampleNative(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredSampleNative(
         JNIEnv* env,
         jclass,
         jbyteArray sample,
