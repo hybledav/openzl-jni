@@ -21,6 +21,7 @@
 #include "google/protobuf/descriptor_database.h"
 #include "google/protobuf/dynamic_message.h"
 #include "google/protobuf/util/json_util.h"
+#include "google/protobuf/wire_format_lite.h"
 #include "openzl/codecs/zl_clustering.h"
 #include "openzl/cpp/CParam.hpp"
 #include "openzl/shared/string_view.h"
@@ -1477,6 +1478,7 @@ struct StructuredValueCursor {
     const uint32_t* stringLengths = nullptr;
     size_t numStrings = 0;
     size_t stringIndex = 0;
+    size_t stringOffset = 0;
 
     StructuredValueCursor(const openzl::Output& output, size_t size)
             : bytes(size == 0 ? "" : static_cast<const char*>(output.ptr()), size)
@@ -1745,10 +1747,147 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
     return frame;
 }
 
+// Repeated submessages with optional fixed-width and text fields can be written
+// directly in canonical field order. Other schemas still use protobuf reflection.
+bool supportsDirectStructuredWire(const google::protobuf::Descriptor& descriptor, unsigned depth)
+{
+    using Field = google::protobuf::FieldDescriptor;
+    if (depth == 16 || descriptor.extension_range_count() != 0 || descriptor.real_oneof_decl_count() != 0) {
+        return false;
+    }
+    for (int i = 0; i < descriptor.field_count(); ++i) {
+        const auto* field = descriptor.field(i);
+        if (field->is_required() || field->is_map()) {
+            return false;
+        }
+        if (field->type() == Field::TYPE_MESSAGE) {
+            if (!supportsDirectStructuredWire(*field->message_type(), depth + 1)) {
+                return false;
+            }
+        } else if (!field->has_presence()) {
+            return false;
+        } else {
+            switch (field->type()) {
+                case Field::TYPE_DOUBLE:
+                case Field::TYPE_FLOAT:
+                case Field::TYPE_FIXED64:
+                case Field::TYPE_FIXED32:
+                case Field::TYPE_SFIXED64:
+                case Field::TYPE_SFIXED32:
+                case Field::TYPE_STRING:
+                case Field::TYPE_BYTES:
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
+    return true;
+}
+
+void appendStructuredVarint(std::string& wire, uint32_t value)
+{
+    uint8_t bytes[5];
+    auto* end = google::protobuf::io::CodedOutputStream::WriteVarint32ToArray(value, bytes);
+    wire.append(reinterpret_cast<const char*>(bytes), static_cast<size_t>(end - bytes));
+}
+
+template <typename T>
+void appendStructuredFixed(
+        std::string& wire, uint32_t field, unsigned wireType, StructuredValueCursor& cursor)
+{
+    T value = 0;
+    cursor.data.readLE(value);
+    const T littleEndian = openzl::protobuf::utils::toLE(value);
+    appendStructuredVarint(wire, (field << 3) | wireType);
+    wire.append(reinterpret_cast<const char*>(&littleEndian), sizeof(T));
+}
+
+void appendStructuredDelimited(std::string& wire, uint32_t field, std::string_view value)
+{
+    appendStructuredVarint(wire, (field << 3) | 2);
+    appendStructuredVarint(wire, static_cast<uint32_t>(value.size()));
+    wire.append(value);
+}
+
+bool writeDirectStructuredWire(const google::protobuf::Descriptor& descriptor,
+        StructuredDecodedFrame& frame, uint32_t pathHash, std::string& wire)
+{
+    using Field = google::protobuf::FieldDescriptor;
+    using WireFormat = google::protobuf::internal::WireFormatLite;
+    uint32_t previousField = 0;
+    std::string nested;
+    while (!frame.fieldTypes->data.atEnd()) {
+        uint32_t fieldType = 0;
+        readLE(frame.fieldTypes->data, fieldType);
+        if (fieldType == openzl::protobuf::kStop) {
+            return true;
+        }
+        uint32_t fieldId = 0;
+        readLE(frame.fieldIds->data, fieldId);
+        if (fieldId <= previousField) {
+            // Reflection preserves canonical order and handles duplicates.
+            return false;
+        }
+        previousField = fieldId;
+        const auto* field = descriptor.FindFieldByNumber(static_cast<int>(fieldId));
+        if (field == nullptr || fieldType != static_cast<uint32_t>(field->cpp_type())) {
+            return false;
+        }
+        if (field->type() == Field::TYPE_MESSAGE) {
+            const auto childHash = structuredExtendPathHash(pathHash, fieldId);
+            const auto count = field->is_repeated() ? readLengthControl(frame) : 1;
+            for (uint32_t i = 0; i < count; ++i) {
+                nested.clear();
+                if (!writeDirectStructuredWire(*field->message_type(), frame, childHash, nested)
+                        || nested.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                    return false;
+                }
+                appendStructuredDelimited(wire, fieldId, nested);
+            }
+            continue;
+        }
+        auto& cursor = requireStructuredCursor(frame, structuredFieldTag(pathHash, fieldId));
+        switch (field->type()) {
+            case Field::TYPE_DOUBLE:
+            case Field::TYPE_FIXED64:
+            case Field::TYPE_SFIXED64:
+                appendStructuredFixed<uint64_t>(wire, fieldId, 1, cursor);
+                break;
+            case Field::TYPE_FLOAT:
+            case Field::TYPE_FIXED32:
+            case Field::TYPE_SFIXED32:
+                appendStructuredFixed<uint32_t>(wire, fieldId, 5, cursor);
+                break;
+            case Field::TYPE_STRING:
+            case Field::TYPE_BYTES: {
+                const auto length = readLengthControl(frame);
+                if (cursor.stringIndex >= cursor.numStrings || cursor.stringLengths[cursor.stringIndex++] != length
+                        || length > cursor.bytes.size() - cursor.stringOffset
+                        || length > static_cast<uint32_t>(std::numeric_limits<int>::max())) {
+                    return false;
+                }
+                const auto value = cursor.bytes.substr(cursor.stringOffset, length);
+                cursor.stringOffset += length;
+                if (field->type() == Field::TYPE_STRING && !WireFormat::VerifyUtf8String(
+                        value.data(), static_cast<int>(length), WireFormat::SERIALIZE, field->full_name())) {
+                    return false;
+                }
+                appendStructuredDelimited(wire, fieldId, value);
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return false;
+}
+
 jbyteArray decompressStructuredPayload(
         JNIEnv* env,
         jbyteArray payload,
-        const std::string& typeName)
+        const std::string& typeName,
+        const google::protobuf::Descriptor& descriptor)
 {
     try {
         std::string compressed = copyArray(env, payload);
@@ -1758,10 +1897,20 @@ jbyteArray decompressStructuredPayload(
         openzl::DCtx dctx;
         const auto outputs = dctx.decompress(compressed);
         auto frame = indexStructuredOutputs(outputs);
-        google::protobuf::Message& message = reusableMessage(typeName);
-        message.Clear();
-        readStructuredMessage(message, frame, kStructuredRootPathHash);
+        thread_local std::unordered_map<const google::protobuf::Descriptor*, bool> directWireSupport;
+        auto [supported, inserted] = directWireSupport.try_emplace(&descriptor, false);
+        if (inserted) {
+            supported->second = supportsDirectStructuredWire(descriptor, 0);
+        }
         std::string proto;
+        if (supported->second) {
+            if (writeDirectStructuredWire(descriptor, frame, kStructuredRootPathHash, proto)) {
+                return makeByteArray(env, proto);
+            }
+            frame = indexStructuredOutputs(outputs);
+        }
+        google::protobuf::Message& message = reusableMessage(typeName);
+        readStructuredMessage(message, frame, kStructuredRootPathHash);
         if (!message.SerializeToString(&proto)) {
             throw std::runtime_error("Failed to serialize structured protobuf message");
         }
@@ -2230,12 +2379,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         return nullptr;
     }
 
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    const auto* descriptor = DescriptorRegistry::instance().descriptor(typeName);
+    if (descriptor == nullptr) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
 
-    return decompressStructuredPayload(env, payload, typeName);
+    return decompressStructuredPayload(env, payload, typeName, *descriptor);
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_trainStructuredNative(
