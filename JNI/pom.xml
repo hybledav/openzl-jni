@@ -5,7 +5,7 @@
 
     <groupId>io.github.hybledav</groupId>
     <artifactId>openzl-jni-parent</artifactId>
-    <version>0.3.0-2</version>
+    <version>0.3.0-3</version>
     <packaging>pom</packaging>
 
     <name>OpenZL JNI Parent</name>
@@ -35,7 +35,7 @@
     </scm>
 
     <properties>
-        <revision>0.3.0-2</revision>
+        <revision>0.3.0-3</revision>
         <jacoco.version>0.8.14</jacoco.version>
         <!-- Defaults keep late Surefire expansion valid when coverage is skipped. -->
         <argLine></argLine>
