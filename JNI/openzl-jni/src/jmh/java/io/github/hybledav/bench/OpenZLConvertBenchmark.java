@@ -18,8 +18,7 @@ import java.util.Base64;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Microbenchmarks for JNI conversion paths. This suite avoids gRPC plumbing so we can
- * compare raw PROTO/ZL/JSON transformations.
+ * Microbenchmarks for standalone JNI conversions between PROTO, ZL, and JSON.
  */
 @BenchmarkMode(Mode.Throughput)
 @OutputTimeUnit(TimeUnit.MILLISECONDS)

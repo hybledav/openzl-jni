@@ -78,7 +78,7 @@ Detailed local logs, coverage and artifact hashes are retained under
 `.cache/java25-validation/`; the JDK 25-built JARs there are validation artifacts,
 not a new published release.
 
-Subsequent [managed compression testing](MANAGED_COMPRESSION.md) found and fixed
+Subsequent [buffer pool testing](BUFFER_POOL_VALIDATION.md) found and fixed
 existing pool bugs on both Java 21 and 25. The expanded suite has 245 passing
-tests on Java 11/21/25 and under Java 25 ASan/UBSan, including managed and
-virtual-thread workloads with bounded direct memory.
+tests on Java 11/21/25 and under Java 25 ASan/UBSan, including pooled-buffer
+workloads on virtual threads with bounded direct memory.

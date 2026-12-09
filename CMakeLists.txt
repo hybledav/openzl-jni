@@ -29,7 +29,7 @@ set(OPENZL_VERSION "${CMAKE_MATCH_1}")
 
 FetchContent_Declare(
   openzl
-  GIT_REPOSITORY https://github.com/facebook/openzl.git
+  GIT_REPOSITORY https://github.com/meta/openzl.git
   GIT_TAG v${OPENZL_VERSION}
   GIT_SHALLOW TRUE
   GIT_PROGRESS TRUE
@@ -72,6 +72,7 @@ add_library(openzl_jni SHARED
     ${OPENZL_JNI_DIR}/OpenZLCompressor.cpp
     ${OPENZL_JNI_DIR}/OpenZLNativeSupport.cpp
     ${OPENZL_JNI_DIR}/OpenZLProtobuf.cpp
+    ${OPENZL_JNI_DIR}/protobuf/StructuredProto.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorArrays.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorDirect.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorMetadata.cpp

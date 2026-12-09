@@ -1,0 +1,828 @@
+#include "StructuredProto.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <memory>
+#include <stdexcept>
+#include <unordered_map>
+#include <utility>
+
+#include "openzl/codecs/zl_ace.h"
+#include "openzl/codecs/zl_clustering.h"
+#include "openzl/cpp/DCtx.hpp"
+#include "openzl/zl_version.h"
+#include "tools/protobuf/StringReader.h"
+#include "tools/protobuf/Types.h"
+#include "tools/training/train.h"
+#include "tools/training/train_params.h"
+#include "tools/training/utils/utils.h"
+
+namespace openzl::protobuf {
+namespace {
+
+constexpr int kStructuredFieldIdTag = -1;
+constexpr int kStructuredFieldTypeTag = -2;
+constexpr int kStructuredFieldLengthTag = -3;
+constexpr uint32_t kStructuredControlMagic = 0x5A4C5053u;
+constexpr uint32_t kStructuredControlFieldIds = 1u;
+constexpr uint32_t kStructuredControlFieldTypes = 2u;
+constexpr uint32_t kStructuredControlFieldLengths = 3u;
+constexpr uint32_t kStructuredRootPathHash = 0x811c9dc5u;
+constexpr uint32_t kStructuredFnvPrime = 0x01000193u;
+
+uint32_t structuredFNV(uint32_t hash, uint32_t value)
+{
+    return (hash ^ value) * kStructuredFnvPrime;
+}
+
+uint32_t structuredExtendPathHash(uint32_t pathHash, uint32_t fieldNumber)
+{
+    uint32_t hash = pathHash;
+    hash = structuredFNV(hash, fieldNumber & 0xFFu);
+    hash = structuredFNV(hash, (fieldNumber >> 8) & 0xFFu);
+    hash = structuredFNV(hash, (fieldNumber >> 16) & 0xFFu);
+    hash = structuredFNV(hash, (fieldNumber >> 24) & 0xFFu);
+    return hash;
+}
+
+int structuredFieldTag(uint32_t pathHash, uint32_t fieldNumber)
+{
+    uint32_t tag = structuredExtendPathHash(pathHash, fieldNumber) & 0x7fffffffu;
+    return tag == 0 ? 1 : static_cast<int>(tag);
+}
+
+constexpr size_t kStructuredSerialCodecIdx = 0;
+constexpr size_t kStructuredStructCodecIdx = 1;
+constexpr size_t kStructuredNumericCodecIdx = 2;
+constexpr size_t kStructuredStringCodecIdx = 3;
+
+ZL_ClusteringConfig_TypeSuccessor makeStructuredTypeSuccessor(ZL_Type type, size_t eltWidth, size_t codecIdx)
+{
+    ZL_ClusteringConfig_TypeSuccessor successor{};
+    successor.type = type;
+    successor.eltWidth = eltWidth;
+    successor.successorIdx = 0;
+    successor.clusteringCodecIdx = codecIdx;
+    return successor;
+}
+
+ZL_ClusteringConfig_TypeSuccessor makeStructuredFieldSuccessor(const google::protobuf::FieldDescriptor* field)
+{
+    switch (field->cpp_type()) {
+        case google::protobuf::FieldDescriptor::CPPTYPE_INT32:
+        case google::protobuf::FieldDescriptor::CPPTYPE_UINT32:
+        case google::protobuf::FieldDescriptor::CPPTYPE_FLOAT:
+        case google::protobuf::FieldDescriptor::CPPTYPE_ENUM:
+            return makeStructuredTypeSuccessor(ZL_Type_numeric, 4, kStructuredNumericCodecIdx);
+        case google::protobuf::FieldDescriptor::CPPTYPE_INT64:
+        case google::protobuf::FieldDescriptor::CPPTYPE_UINT64:
+        case google::protobuf::FieldDescriptor::CPPTYPE_DOUBLE:
+            return makeStructuredTypeSuccessor(ZL_Type_numeric, 8, kStructuredNumericCodecIdx);
+        case google::protobuf::FieldDescriptor::CPPTYPE_BOOL:
+            return makeStructuredTypeSuccessor(ZL_Type_numeric, 1, kStructuredNumericCodecIdx);
+        case google::protobuf::FieldDescriptor::CPPTYPE_STRING:
+            return makeStructuredTypeSuccessor(ZL_Type_string, 0, kStructuredStringCodecIdx);
+        case google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE:
+            break;
+    }
+    throw std::runtime_error("Unsupported structured protobuf field type for clustering");
+}
+
+void collectStructuredFieldClusters(
+        const google::protobuf::Descriptor* descriptor,
+        uint32_t pathHash,
+        std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>>& taggedClusters)
+{
+    for (int i = 0; i < descriptor->field_count(); ++i) {
+        const auto* field = descriptor->field(i);
+        if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+            collectStructuredFieldClusters(
+                    field->message_type(),
+                    structuredExtendPathHash(pathHash, static_cast<uint32_t>(field->number())),
+                    taggedClusters);
+            continue;
+        }
+        taggedClusters.emplace_back(
+                structuredFieldTag(pathHash, static_cast<uint32_t>(field->number())),
+                makeStructuredFieldSuccessor(field));
+    }
+}
+
+openzl::Compressor createStructuredCompressor(
+        const google::protobuf::Descriptor* descriptor)
+{
+    openzl::Compressor compressor;
+    auto ace = ZL_Compressor_buildACEGraph(compressor.get());
+    const ZL_GraphID successors[1] = { ace };
+
+    std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>> taggedClusters;
+    taggedClusters.reserve(static_cast<size_t>(descriptor->field_count()) + 3u);
+
+    auto controlSuccessor = makeStructuredTypeSuccessor(ZL_Type_numeric, 4, kStructuredNumericCodecIdx);
+    taggedClusters.emplace_back(kStructuredFieldIdTag, controlSuccessor);
+    taggedClusters.emplace_back(kStructuredFieldTypeTag, controlSuccessor);
+    taggedClusters.emplace_back(kStructuredFieldLengthTag, controlSuccessor);
+    collectStructuredFieldClusters(descriptor, kStructuredRootPathHash, taggedClusters);
+
+    std::vector<int> memberTags(taggedClusters.size());
+    std::vector<ZL_ClusteringConfig_Cluster> clusters(taggedClusters.size());
+    for (size_t i = 0; i < taggedClusters.size(); ++i) {
+        memberTags[i] = taggedClusters[i].first;
+        clusters[i].typeSuccessor = taggedClusters[i].second;
+        clusters[i].memberTags = &memberTags[i];
+        clusters[i].nbMemberTags = 1;
+    }
+
+    ZL_ClusteringConfig config{};
+    config.clusters = clusters.data();
+    config.nbClusters = clusters.size();
+    config.typeDefaults = nullptr;
+    config.nbTypeDefaults = 0;
+
+    auto graphId = ZL_Clustering_registerGraph(compressor.get(), &config, successors, 1);
+    compressor.selectStartingGraph(graphId);
+    compressor.setParameter(openzl::CParam::CompressionLevel, 1);
+    compressor.setParameter(openzl::CParam::MinStreamSize, 0);
+    return compressor;
+}
+
+struct StructuredSampleFieldStorage {
+    int tag = 0;
+    int kind = 0;
+    std::vector<uint32_t> values32;
+    std::vector<uint64_t> values64;
+    std::string bytes;
+    std::vector<uint32_t> lengths;
+};
+
+struct StructuredSampleStorage {
+    std::vector<uint32_t> fieldIds{kStructuredControlMagic, kStructuredControlFieldIds};
+    std::vector<uint32_t> fieldTypes{kStructuredControlMagic, kStructuredControlFieldTypes};
+    std::vector<uint32_t> fieldLengths{kStructuredControlMagic, kStructuredControlFieldLengths};
+    std::vector<StructuredSampleFieldStorage> valueStreams;
+};
+
+uint32_t readStructuredSampleUInt32(const unsigned char*& cursor, const unsigned char* end)
+{
+    if (static_cast<size_t>(end - cursor) < sizeof(uint32_t)) {
+        throw std::runtime_error("Structured protobuf sample is truncated");
+    }
+    uint32_t value = static_cast<uint32_t>(cursor[0])
+            | (static_cast<uint32_t>(cursor[1]) << 8)
+            | (static_cast<uint32_t>(cursor[2]) << 16)
+            | (static_cast<uint32_t>(cursor[3]) << 24);
+    cursor += sizeof(uint32_t);
+    return value;
+}
+
+uint64_t readStructuredSampleUInt64(const unsigned char*& cursor, const unsigned char* end)
+{
+    uint64_t lo = readStructuredSampleUInt32(cursor, end);
+    uint64_t hi = readStructuredSampleUInt32(cursor, end);
+    return lo | (hi << 32);
+}
+
+void requireStructuredSampleBytes(const unsigned char*& cursor, const unsigned char* end, size_t size)
+{
+    if (size > static_cast<size_t>(end - cursor)) {
+        throw std::runtime_error("Structured protobuf sample is truncated");
+    }
+}
+
+void appendStructuredSampleUInt32Vector(
+        const unsigned char*& cursor,
+        const unsigned char* end,
+        size_t byteSize,
+        std::vector<uint32_t>& out)
+{
+    if (byteSize % sizeof(uint32_t) != 0) {
+        throw std::runtime_error("Structured protobuf control stream is misaligned");
+    }
+    requireStructuredSampleBytes(cursor, end, byteSize);
+    out.reserve(out.size() + byteSize / sizeof(uint32_t));
+    for (size_t i = 0; i < byteSize; i += sizeof(uint32_t)) {
+        out.push_back(readStructuredSampleUInt32(cursor, end));
+    }
+}
+
+StructuredSampleStorage parseStructuredSample(const std::string& sample)
+{
+    const auto* cursor = reinterpret_cast<const unsigned char*>(sample.data());
+    const auto* end = cursor + sample.size();
+    StructuredSampleStorage storage;
+
+    uint32_t fieldIdsSize = readStructuredSampleUInt32(cursor, end);
+    uint32_t fieldTypesSize = readStructuredSampleUInt32(cursor, end);
+    uint32_t fieldLengthsSize = readStructuredSampleUInt32(cursor, end);
+    uint32_t fieldCount = readStructuredSampleUInt32(cursor, end);
+
+    appendStructuredSampleUInt32Vector(cursor, end, fieldIdsSize, storage.fieldIds);
+    appendStructuredSampleUInt32Vector(cursor, end, fieldTypesSize, storage.fieldTypes);
+    appendStructuredSampleUInt32Vector(cursor, end, fieldLengthsSize, storage.fieldLengths);
+    storage.valueStreams.reserve(fieldCount);
+
+    for (uint32_t i = 0; i < fieldCount; ++i) {
+        StructuredSampleFieldStorage field;
+        field.tag = static_cast<int>(readStructuredSampleUInt32(cursor, end));
+        field.kind = static_cast<int>(readStructuredSampleUInt32(cursor, end));
+        uint32_t dataSize = readStructuredSampleUInt32(cursor, end);
+        uint32_t lengthsSize = readStructuredSampleUInt32(cursor, end);
+        requireStructuredSampleBytes(cursor, end, dataSize + lengthsSize);
+
+        switch (field.kind) {
+            case 1:
+            case 3:
+            case 6:
+            case 8:
+                appendStructuredSampleUInt32Vector(cursor, end, dataSize, field.values32);
+                break;
+            case 2:
+            case 4:
+            case 5: {
+                if (dataSize % sizeof(uint64_t) != 0) {
+                    throw std::runtime_error("Structured protobuf 64-bit stream is misaligned");
+                }
+                field.values64.reserve(dataSize / sizeof(uint64_t));
+                for (size_t consumed = 0; consumed < dataSize; consumed += sizeof(uint64_t)) {
+                    field.values64.push_back(readStructuredSampleUInt64(cursor, end));
+                }
+                break;
+            }
+            case 7:
+                field.bytes.assign(reinterpret_cast<const char*>(cursor), dataSize);
+                cursor += dataSize;
+                break;
+            case 9:
+                field.bytes.assign(reinterpret_cast<const char*>(cursor), dataSize);
+                cursor += dataSize;
+                appendStructuredSampleUInt32Vector(cursor, end, lengthsSize, field.lengths);
+                break;
+            default:
+                throw std::runtime_error("Unsupported structured protobuf logical field kind");
+        }
+        if (field.kind != 9 && lengthsSize != 0) {
+            throw std::runtime_error("Structured protobuf non-string field has lengths payload");
+        }
+        storage.valueStreams.emplace_back(std::move(field));
+    }
+
+    if (cursor != end) {
+        throw std::runtime_error("Structured protobuf sample contains trailing bytes");
+    }
+    return storage;
+}
+
+std::vector<openzl::Input> buildStructuredInputs(const StructuredSampleStorage& storage)
+{
+    std::vector<openzl::Input> inputs;
+    inputs.reserve(3 + storage.valueStreams.size());
+
+    // A prepared training sample borrows its control streams from its own storage.
+    auto addControl = [&inputs](const std::vector<uint32_t>& values, int tag) {
+        auto input = openzl::Input::refNumeric(values.data(), sizeof(uint32_t), values.size());
+        input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, tag);
+        inputs.emplace_back(std::move(input));
+    };
+    addControl(storage.fieldIds, kStructuredFieldIdTag);
+    addControl(storage.fieldTypes, kStructuredFieldTypeTag);
+    addControl(storage.fieldLengths, kStructuredFieldLengthTag);
+
+    for (const auto& field : storage.valueStreams) {
+        openzl::Input input = [&field]() {
+            switch (field.kind) {
+                case 1:
+                case 3:
+                case 6:
+                case 8:
+                    return openzl::Input::refNumeric(field.values32.data(), 4, field.values32.size());
+                case 2:
+                case 4:
+                case 5:
+                    return openzl::Input::refNumeric(field.values64.data(), 8, field.values64.size());
+                case 7:
+                    return openzl::Input::refNumeric(field.bytes.data(), 1, field.bytes.size());
+                case 9:
+                    return openzl::Input::refString(field.bytes.data(), field.bytes.size(), field.lengths.data(), field.lengths.size());
+                default:
+                    throw std::runtime_error("Unsupported structured protobuf logical field kind");
+            }
+        }();
+        input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, field.tag);
+        inputs.emplace_back(std::move(input));
+    }
+    return inputs;
+}
+
+struct OwnedStructuredOutput {
+    openzl::Type type = openzl::Type::Serial;
+    size_t eltWidth = 0;
+    size_t numElts = 0;
+    std::vector<char> bytes;
+    std::vector<uint32_t> stringLengths;
+    bool hasTag = false;
+    int tag = 0;
+};
+
+OwnedStructuredOutput copyStructuredOutput(const openzl::Output& output)
+{
+    OwnedStructuredOutput owned;
+    owned.type = output.type();
+    owned.bytes.resize(output.contentSize());
+    if (!owned.bytes.empty()) {
+        std::memcpy(owned.bytes.data(), output.ptr(), owned.bytes.size());
+    }
+    auto maybeTag = output.getIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID);
+    owned.hasTag = maybeTag.has_value();
+    owned.tag = maybeTag.has_value() ? *maybeTag : 0;
+    if (owned.type == openzl::Type::String) {
+        owned.numElts = output.numElts();
+        auto const* lengths = output.stringLens();
+        owned.stringLengths.assign(lengths, lengths + owned.numElts);
+    } else {
+        owned.eltWidth = output.eltWidth();
+        owned.numElts = output.numElts();
+    }
+    return owned;
+}
+
+struct StructuredValueCursor {
+    OwnedStructuredOutput output;
+    openzl::protobuf::StringReader data;
+    size_t stringIndex = 0;
+
+    explicit StructuredValueCursor(OwnedStructuredOutput&& value)
+            : output(std::move(value))
+            , data(std::string_view(output.bytes.data(), output.bytes.size()))
+    {
+    }
+};
+
+struct StructuredDecodedFrame {
+    std::unique_ptr<StructuredValueCursor> fieldIds;
+    std::unique_ptr<StructuredValueCursor> fieldTypes;
+    std::unique_ptr<StructuredValueCursor> fieldLengths;
+    std::unordered_map<int, std::unique_ptr<StructuredValueCursor>> values;
+    std::deque<std::unique_ptr<StructuredValueCursor>> orderedValues;
+};
+
+void stripStructuredControlHeader(StructuredValueCursor& cursor)
+{
+    uint32_t magic = 0;
+    uint32_t kind = 0;
+    cursor.data.readLE(magic);
+    cursor.data.readLE(kind);
+    if (magic != kStructuredControlMagic) {
+        throw std::runtime_error("Structured control stream missing magic header");
+    }
+}
+
+bool tryAssignStructuredControl(StructuredDecodedFrame& frame, std::unique_ptr<StructuredValueCursor>& cursor)
+{
+    if (cursor == nullptr || cursor->output.bytes.size() < 2 * sizeof(uint32_t)) {
+        return false;
+    }
+    auto const* words = reinterpret_cast<const uint32_t*>(cursor->output.bytes.data());
+    if (words[0] != kStructuredControlMagic) {
+        return false;
+    }
+    stripStructuredControlHeader(*cursor);
+    switch (words[1]) {
+        case kStructuredControlFieldIds:
+            frame.fieldIds = std::move(cursor);
+            return true;
+        case kStructuredControlFieldTypes:
+            frame.fieldTypes = std::move(cursor);
+            return true;
+        case kStructuredControlFieldLengths:
+            frame.fieldLengths = std::move(cursor);
+            return true;
+        default:
+            throw std::runtime_error("Unknown structured control stream kind");
+    }
+}
+
+template <typename T>
+void readLE(openzl::protobuf::StringReader& reader, T& value)
+{
+    reader.readLE(value);
+}
+
+uint32_t readLengthControl(StructuredDecodedFrame& frame)
+{
+    uint32_t value = 0;
+    readLE(frame.fieldLengths->data, value);
+    return value;
+}
+
+std::string readStringValue(StructuredValueCursor& cursor, uint32_t expectedLength)
+{
+    if (cursor.output.type != openzl::Type::String) {
+        throw std::runtime_error("Structured field stream is not string-typed");
+    }
+    uint32_t actualLength = cursor.output.stringLengths[cursor.stringIndex++];
+    if (actualLength != expectedLength) {
+        throw std::runtime_error("Structured field stream length mismatch");
+    }
+    std::string value;
+    cursor.data.read(value, actualLength);
+    return value;
+}
+
+template <openzl::protobuf::InputType Type>
+size_t readStructuredValue(
+        typename openzl::protobuf::InputTraits<Type>::type& value,
+        StructuredValueCursor& cursor,
+        StructuredDecodedFrame& frame)
+{
+    using T = typename openzl::protobuf::InputTraits<Type>::type;
+    if constexpr (std::is_same_v<T, std::string>) {
+        uint32_t len = readLengthControl(frame);
+        value = readStringValue(cursor, len);
+        return static_cast<size_t>(len) + sizeof(uint32_t);
+    } else {
+        cursor.data.readLE(value);
+        return sizeof(T);
+    }
+}
+
+struct ReadStructuredField {
+    template <openzl::protobuf::InputType Type>
+    size_t operator()(
+            const openzl::protobuf::Reflection* ref,
+            openzl::protobuf::Message& message,
+            const openzl::protobuf::FieldDescriptor* field,
+            StructuredValueCursor& cursor,
+            StructuredDecodedFrame& frame)
+    {
+        using T = typename openzl::protobuf::InputTraits<Type>::type;
+        size_t total = 0;
+        if (!field->is_repeated()) {
+            T value{};
+            total += readStructuredValue<Type>(value, cursor, frame);
+            (ref->*openzl::protobuf::InputTraits<Type>::Set)(&message, field, std::move(value));
+        } else {
+            uint32_t count = readLengthControl(frame);
+            total += sizeof(uint32_t);
+            auto repeated = ref->GetMutableRepeatedFieldRef<T>(&message, field);
+            for (uint32_t i = 0; i < count; ++i) {
+                T value{};
+                total += readStructuredValue<Type>(value, cursor, frame);
+                repeated.Add(std::move(value));
+            }
+        }
+        return total;
+    }
+};
+
+StructuredValueCursor& requireStructuredCursor(StructuredDecodedFrame& frame, int tag)
+{
+    auto it = frame.values.find(tag);
+    if (it != frame.values.end()) {
+        return *it->second;
+    }
+    if (frame.orderedValues.empty()) {
+        throw std::runtime_error("Missing structured field stream for tag " + std::to_string(tag));
+    }
+    auto cursor = std::move(frame.orderedValues.front());
+    frame.orderedValues.pop_front();
+    auto inserted = frame.values.emplace(tag, std::move(cursor));
+    return *inserted.first->second;
+}
+
+size_t readStructuredMessage(
+        openzl::protobuf::Message& message,
+        StructuredDecodedFrame& frame,
+        uint32_t pathHash)
+{
+    const auto ref = message.GetReflection();
+    const auto desc = message.GetDescriptor();
+    size_t total = 0;
+    while (!frame.fieldTypes->data.atEnd()) {
+        uint32_t fieldType = 0;
+        readLE(frame.fieldTypes->data, fieldType);
+        total += sizeof(uint32_t);
+        if (fieldType == openzl::protobuf::kStop) {
+            return total;
+        }
+
+        uint32_t fieldId = 0;
+        readLE(frame.fieldIds->data, fieldId);
+        total += sizeof(uint32_t);
+
+        auto* field = desc->FindFieldByNumber(static_cast<int>(fieldId));
+        if (field == nullptr) {
+            throw std::runtime_error("Unknown field id in structured protobuf payload");
+        }
+        if (fieldType != static_cast<uint32_t>(field->cpp_type())) {
+            throw std::runtime_error("Structured protobuf field type mismatch");
+        }
+
+        if (fieldType == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+            uint32_t childHash = structuredExtendPathHash(pathHash, fieldId);
+            if (!field->is_repeated()) {
+                auto* nested = ref->MutableMessage(&message, field);
+                total += readStructuredMessage(*nested, frame, childHash);
+            } else {
+                uint32_t count = readLengthControl(frame);
+                total += sizeof(uint32_t);
+                for (uint32_t i = 0; i < count; ++i) {
+                    auto* nested = ref->AddMessage(&message, field);
+                    total += readStructuredMessage(*nested, frame, childHash);
+                }
+            }
+            continue;
+        }
+
+        int tag = structuredFieldTag(pathHash, fieldId);
+        auto& cursor = requireStructuredCursor(frame, tag);
+        total += openzl::protobuf::call(
+                openzl::protobuf::CPPTypeToInputType[fieldType],
+                ReadStructuredField{},
+                ref,
+                message,
+                field,
+                cursor,
+                frame);
+    }
+    return total;
+}
+
+StructuredDecodedFrame decodeStructuredFrame(const std::string& compressed)
+{
+    struct OutputDebugInfo {
+        int type = 0;
+        size_t width = 0;
+        size_t elts = 0;
+        size_t size = 0;
+        bool hasTag = false;
+        int tag = 0;
+        bool hasWords = false;
+        uint32_t word0 = 0;
+        uint32_t word1 = 0;
+    };
+
+    openzl::DCtx dctx;
+    auto outputs = dctx.decompress(compressed);
+    std::vector<OutputDebugInfo> debugOutputs;
+    debugOutputs.reserve(outputs.size());
+    for (auto const& output : outputs) {
+        OutputDebugInfo info;
+        auto type = output.type();
+        info.type = static_cast<int>(type);
+        info.size = output.contentSize();
+        if (type != openzl::Type::String) {
+            info.width = output.eltWidth();
+            info.elts = output.numElts();
+        }
+        auto tag = output.getIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID);
+        info.hasTag = tag.has_value();
+        info.tag = tag.has_value() ? *tag : 0;
+        if (type == openzl::Type::Numeric && output.eltWidth() == 4 && output.numElts() >= 2) {
+            auto const* words = static_cast<const uint32_t*>(output.ptr());
+            info.hasWords = true;
+            info.word0 = words[0];
+            info.word1 = words[1];
+        }
+        debugOutputs.push_back(info);
+    }
+    StructuredDecodedFrame frame;
+    for (auto& output : outputs) {
+        auto owned = copyStructuredOutput(output);
+        if (!owned.hasTag && owned.bytes.size() >= 2 * sizeof(uint32_t)) {
+            auto const* words = reinterpret_cast<const uint32_t*>(owned.bytes.data());
+            if (words[0] == kStructuredControlMagic) {
+                auto cursor = std::make_unique<StructuredValueCursor>(std::move(owned));
+                stripStructuredControlHeader(*cursor);
+                switch (words[1]) {
+                    case kStructuredControlFieldIds:
+                        frame.fieldIds = std::move(cursor);
+                        break;
+                    case kStructuredControlFieldTypes:
+                        frame.fieldTypes = std::move(cursor);
+                        break;
+                    case kStructuredControlFieldLengths:
+                        frame.fieldLengths = std::move(cursor);
+                        break;
+                    default:
+                        throw std::runtime_error("Unknown structured control stream kind");
+                }
+                continue;
+            }
+        }
+
+        auto cursor = std::make_unique<StructuredValueCursor>(std::move(owned));
+        if (!cursor->output.hasTag) {
+            if (tryAssignStructuredControl(frame, cursor)) {
+                continue;
+            }
+            frame.orderedValues.emplace_back(std::move(cursor));
+            continue;
+        }
+        int tag = cursor->output.tag;
+        if (tag == kStructuredFieldIdTag) {
+            stripStructuredControlHeader(*cursor);
+            frame.fieldIds = std::move(cursor);
+        } else if (tag == kStructuredFieldTypeTag) {
+            stripStructuredControlHeader(*cursor);
+            frame.fieldTypes = std::move(cursor);
+        } else if (tag == kStructuredFieldLengthTag) {
+            stripStructuredControlHeader(*cursor);
+            frame.fieldLengths = std::move(cursor);
+        } else {
+            frame.values.emplace(tag, std::move(cursor));
+        }
+    }
+    for (auto it = frame.orderedValues.begin(); it != frame.orderedValues.end();) {
+        if (tryAssignStructuredControl(frame, *it)) {
+            it = frame.orderedValues.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (!frame.fieldIds || !frame.fieldTypes || !frame.fieldLengths) {
+        std::string details = "Structured frame missing control streams outputs=" + std::to_string(outputs.size())
+                + " ordered=" + std::to_string(frame.orderedValues.size())
+                + " ids=" + std::to_string(frame.fieldIds ? 1 : 0)
+                + " types=" + std::to_string(frame.fieldTypes ? 1 : 0)
+                + " lengths=" + std::to_string(frame.fieldLengths ? 1 : 0);
+        size_t limit = std::min<size_t>(debugOutputs.size(), 8);
+        for (size_t i = 0; i < limit; ++i) {
+            auto const& output = debugOutputs[i];
+            details += " | out[" + std::to_string(i)
+                    + "] type=" + std::to_string(output.type)
+                    + " width=" + std::to_string(output.width)
+                    + " elts=" + std::to_string(output.elts)
+                    + " size=" + std::to_string(output.size)
+                    + " tag=" + std::to_string(output.tag)
+                    + " present=" + std::to_string(output.hasTag ? 1 : 0);
+            if (output.hasWords) {
+                char wordsBuf[64];
+                std::snprintf(wordsBuf, sizeof(wordsBuf), " first=[0x%08x,0x%08x]", output.word0, output.word1);
+                details += wordsBuf;
+            }
+        }
+        throw std::runtime_error(details);
+    }
+    return frame;
+}
+
+} // namespace
+
+std::vector<openzl::Input> makeStructuredProtoInputs(const StructuredProtoBuffers& buffers)
+{
+    thread_local std::vector<uint32_t> fieldIdsScratch;
+    thread_local std::vector<uint32_t> fieldTypesScratch;
+    thread_local std::vector<uint32_t> fieldLengthsScratch;
+    std::vector<openzl::Input> inputs;
+    inputs.reserve(3 + buffers.valueStreams.size());
+
+    auto addControl = [&inputs](const StructuredProtoBuffer& pinned,
+                                int tag,
+                                uint32_t controlKind,
+                                std::vector<uint32_t>& scratch) {
+        scratch.clear();
+        scratch.reserve(pinned.size / 4 + 2);
+        scratch.push_back(kStructuredControlMagic);
+        scratch.push_back(controlKind);
+        if (pinned.size != 0) {
+            auto const* values = reinterpret_cast<const uint32_t*>(pinned.address);
+            scratch.insert(scratch.end(), values, values + (pinned.size / 4));
+        }
+        auto input = openzl::Input::refNumeric(scratch.data(), 4, scratch.size());
+        input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, tag);
+        inputs.emplace_back(std::move(input));
+    };
+    addControl(buffers.fieldIds, kStructuredFieldIdTag, kStructuredControlFieldIds, fieldIdsScratch);
+    addControl(buffers.fieldTypes, kStructuredFieldTypeTag, kStructuredControlFieldTypes, fieldTypesScratch);
+    addControl(buffers.fieldLengths, kStructuredFieldLengthTag, kStructuredControlFieldLengths, fieldLengthsScratch);
+
+    for (const auto& stream : buffers.valueStreams) {
+        openzl::Input input = [&stream]() {
+            switch (stream.kind) {
+                case 1:
+                case 3:
+                case 6:
+                case 8:
+                    return openzl::Input::refNumeric(stream.data.address, 4, stream.data.size / 4);
+                case 2:
+                case 4:
+                case 5:
+                    return openzl::Input::refNumeric(stream.data.address, 8, stream.data.size / 8);
+                case 7:
+                    return openzl::Input::refNumeric(stream.data.address, 1, stream.data.size);
+                case 9:
+                    return openzl::Input::refString(
+                            stream.data.address,
+                            stream.data.size,
+                            reinterpret_cast<const uint32_t*>(stream.lengths.address),
+                            stream.lengths.size / 4);
+                default:
+                    throw std::runtime_error("Unsupported structured protobuf logical field kind");
+            }
+        }();
+        input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, stream.tag);
+        inputs.emplace_back(std::move(input));
+    }
+    return inputs;
+}
+
+StructuredProtoCompressor::StructuredProtoCompressor(
+        const google::protobuf::Descriptor& descriptor)
+        : compressor_(createStructuredCompressor(&descriptor))
+{
+    configure();
+}
+
+StructuredProtoCompressor::StructuredProtoCompressor(const std::string& serializedGraph)
+{
+    compressor_.deserialize(serializedGraph);
+    configure();
+}
+
+void StructuredProtoCompressor::configure()
+{
+    cctx_.setParameter(CParam::StickyParameters, 1);
+    cctx_.setParameter(CParam::CompressionLevel, 1);
+    cctx_.setParameter(CParam::FormatVersion, ZL_MAX_FORMAT_VERSION);
+    cctx_.refCompressor(compressor_);
+}
+
+std::string StructuredProtoCompressor::compress(const std::vector<Input>& inputs)
+{
+    return cctx_.compress(inputs);
+}
+
+std::string StructuredProtoCompressor::compressSample(const std::string& sample)
+{
+    const auto storage = parseStructuredSample(sample);
+    return compress(buildStructuredInputs(storage));
+}
+
+std::string decompressStructuredProto(
+        const std::string& compressed,
+        google::protobuf::Message& message)
+{
+    auto frame = decodeStructuredFrame(compressed);
+    message.Clear();
+    readStructuredMessage(message, frame, kStructuredRootPathHash);
+    std::string proto;
+    if (!message.SerializeToString(&proto)) {
+        throw std::runtime_error("Failed to serialize structured protobuf message");
+    }
+    return proto;
+}
+
+std::vector<std::string> trainStructuredProto(
+        const google::protobuf::Descriptor& descriptor,
+        size_t sampleCount,
+        const std::function<std::string(size_t)>& readSample,
+        const StructuredProtoTrainingOptions& options)
+{
+    auto baseCompressor = createStructuredCompressor(&descriptor);
+    std::vector<StructuredSampleStorage> storages;
+    storages.reserve(sampleCount);
+    std::vector<training::MultiInput> multiInputs;
+    multiInputs.reserve(sampleCount);
+    for (size_t idx = 0; idx < sampleCount; ++idx) {
+        storages.emplace_back(parseStructuredSample(readSample(idx)));
+        auto inputs = buildStructuredInputs(storages.back());
+        training::MultiInput multi;
+        for (auto& input : inputs) {
+            multi.add(std::move(input));
+        }
+        multiInputs.emplace_back(std::move(multi));
+    }
+
+    openzl::training::TrainParams params;
+    if (options.threads > 0) {
+        params.threads = static_cast<uint32_t>(options.threads);
+    }
+    if (options.numSamples > 0) {
+        params.numSamples = static_cast<size_t>(options.numSamples);
+    }
+    if (options.maxTimeSecs > 0) {
+        params.maxTimeSecs = static_cast<size_t>(options.maxTimeSecs);
+    }
+    params.paretoFrontier = options.pareto;
+    params.compressorGenFunc = [&descriptor](
+            openzl::poly::string_view serialized,
+            openzl::poly::string_view dictBundle) {
+        auto up = std::make_unique<openzl::Compressor>(createStructuredCompressor(&descriptor));
+        up->deserialize(serialized, dictBundle);
+        return up;
+    };
+
+    baseCompressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
+    auto trained = openzl::training::train(multiInputs, baseCompressor, params);
+
+    std::vector<std::string> graphs;
+    graphs.reserve(trained.size());
+    for (auto& result : trained) {
+        graphs.emplace_back(std::move(result.serializedCompressor));
+    }
+    return graphs;
+}
+
+} // namespace openzl::protobuf

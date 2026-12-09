@@ -98,7 +98,7 @@ class TestDictionaryBundleProvider {
     }
 
     @Test
-    void managedCompressionAndLazyDecodingRecoverFromProviderFailure() {
+    void pooledCompressionAndLazyDecodingRecoverFromProviderFailure() {
         try (OpenZLBufferManager buffers = OpenZLBufferManager.builder().minimumCapacity(64).build();
              OpenZLCompressor writer = new OpenZLCompressor();
              OpenZLCompressor reader = new OpenZLCompressor()) {
