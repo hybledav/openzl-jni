@@ -23,17 +23,7 @@ class TestStructuredProtoDecode {
 
     @Test
     void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
-        var file = DescriptorProtos.FileDescriptorProto.newBuilder()
-                .setName("structured_decode_test.proto").setPackage("structured_decode_test").setSyntax("proto2")
-                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Item")
-                        .addField(field("label", 1, Type.TYPE_STRING))
-                        .addField(field("value", 2, Type.TYPE_DOUBLE)))
-                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Batch")
-                        .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
-                                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
-                        .addField(field("payload", 2, Type.TYPE_BYTES)))
-                .build();
-        var descriptor = Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[0]);
+        var descriptor = testSchema();
         var batch = descriptor.findMessageTypeByName("Batch");
         var item = descriptor.findMessageTypeByName("Item");
         var items = batch.findFieldByNumber(1);
@@ -67,6 +57,37 @@ class TestStructuredProtoDecode {
                     OpenZLStructuredProtobuf.decompress(truncated, batch));
             assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
         }
+    }
+
+    @Test
+    void trainsWithVaryingSnapshotSizes() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+
+        var shortInput = new OpenZLStructuredProtoInputs();
+        shortInput.writeBytesField(2, OpenZLStructuredProtoInputs.fieldTag(
+                OpenZLStructuredProtoInputs.rootPathHash(), 2), ByteString.copyFrom(PAYLOAD));
+        shortInput.writeStop();
+        var longInput = sample(false);
+        byte[][] samples = {shortInput.snapshot(), longInput.snapshot(), sample(true).snapshot()};
+        var options = new TrainOptions();
+        options.numSamples = samples.length;
+        byte[][] graphs = OpenZLStructuredProtobuf.train(samples, options, batch);
+        assertTrue(graphs.length > 0);
+    }
+
+    private static Descriptors.FileDescriptor testSchema() throws Descriptors.DescriptorValidationException {
+        var file = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("structured_decode_test.proto").setPackage("structured_decode_test").setSyntax("proto2")
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Item")
+                        .addField(field("label", 1, Type.TYPE_STRING))
+                        .addField(field("value", 2, Type.TYPE_DOUBLE)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Batch")
+                        .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
+                                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("payload", 2, Type.TYPE_BYTES)))
+                .build();
+        return Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[0]);
     }
 
     private static DescriptorProtos.FieldDescriptorProto.Builder field(String name, int number, Type type) {

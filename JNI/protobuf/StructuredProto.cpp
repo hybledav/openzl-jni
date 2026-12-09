@@ -158,9 +158,9 @@ struct StructuredSampleFieldStorage {
 };
 
 struct StructuredSampleStorage {
-    std::vector<uint32_t> fieldIds;
-    std::vector<uint32_t> fieldTypes;
-    std::vector<uint32_t> fieldLengths;
+    std::vector<uint32_t> fieldIds{kStructuredControlMagic, kStructuredControlFieldIds};
+    std::vector<uint32_t> fieldTypes{kStructuredControlMagic, kStructuredControlFieldTypes};
+    std::vector<uint32_t> fieldLengths{kStructuredControlMagic, kStructuredControlFieldLengths};
     std::vector<StructuredSampleFieldStorage> valueStreams;
 };
 
@@ -191,18 +191,20 @@ void requireStructuredSampleBytes(const unsigned char*& cursor, const unsigned c
     }
 }
 
-std::vector<uint32_t> readStructuredSampleUInt32Vector(const unsigned char*& cursor, const unsigned char* end, size_t byteSize)
+void appendStructuredSampleUInt32Vector(
+        const unsigned char*& cursor,
+        const unsigned char* end,
+        size_t byteSize,
+        std::vector<uint32_t>& out)
 {
     if (byteSize % sizeof(uint32_t) != 0) {
         throw std::runtime_error("Structured protobuf control stream is misaligned");
     }
     requireStructuredSampleBytes(cursor, end, byteSize);
-    std::vector<uint32_t> out;
-    out.reserve(byteSize / sizeof(uint32_t));
+    out.reserve(out.size() + byteSize / sizeof(uint32_t));
     for (size_t i = 0; i < byteSize; i += sizeof(uint32_t)) {
         out.push_back(readStructuredSampleUInt32(cursor, end));
     }
-    return out;
 }
 
 StructuredSampleStorage parseStructuredSample(const std::string& sample)
@@ -216,9 +218,9 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
     uint32_t fieldLengthsSize = readStructuredSampleUInt32(cursor, end);
     uint32_t fieldCount = readStructuredSampleUInt32(cursor, end);
 
-    storage.fieldIds = readStructuredSampleUInt32Vector(cursor, end, fieldIdsSize);
-    storage.fieldTypes = readStructuredSampleUInt32Vector(cursor, end, fieldTypesSize);
-    storage.fieldLengths = readStructuredSampleUInt32Vector(cursor, end, fieldLengthsSize);
+    appendStructuredSampleUInt32Vector(cursor, end, fieldIdsSize, storage.fieldIds);
+    appendStructuredSampleUInt32Vector(cursor, end, fieldTypesSize, storage.fieldTypes);
+    appendStructuredSampleUInt32Vector(cursor, end, fieldLengthsSize, storage.fieldLengths);
     storage.valueStreams.reserve(fieldCount);
 
     for (uint32_t i = 0; i < fieldCount; ++i) {
@@ -234,7 +236,7 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
             case 3:
             case 6:
             case 8:
-                field.values32 = readStructuredSampleUInt32Vector(cursor, end, dataSize);
+                appendStructuredSampleUInt32Vector(cursor, end, dataSize, field.values32);
                 break;
             case 2:
             case 4:
@@ -255,7 +257,7 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
             case 9:
                 field.bytes.assign(reinterpret_cast<const char*>(cursor), dataSize);
                 cursor += dataSize;
-                field.lengths = readStructuredSampleUInt32Vector(cursor, end, lengthsSize);
+                appendStructuredSampleUInt32Vector(cursor, end, lengthsSize, field.lengths);
                 break;
             default:
                 throw std::runtime_error("Unsupported structured protobuf logical field kind");
@@ -274,28 +276,18 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
 
 std::vector<openzl::Input> buildStructuredInputs(const StructuredSampleStorage& storage)
 {
-    thread_local std::vector<uint32_t> fieldIdsScratch;
-    thread_local std::vector<uint32_t> fieldTypesScratch;
-    thread_local std::vector<uint32_t> fieldLengthsScratch;
     std::vector<openzl::Input> inputs;
     inputs.reserve(3 + storage.valueStreams.size());
 
-    auto addControl = [&inputs](const std::vector<uint32_t>& values,
-                                int tag,
-                                uint32_t controlKind,
-                                std::vector<uint32_t>& scratch) {
-        scratch.clear();
-        scratch.reserve(values.size() + 2);
-        scratch.push_back(kStructuredControlMagic);
-        scratch.push_back(controlKind);
-        scratch.insert(scratch.end(), values.begin(), values.end());
-        auto input = openzl::Input::refNumeric(scratch.data(), 4, scratch.size());
+    // A prepared training sample borrows its control streams from its own storage.
+    auto addControl = [&inputs](const std::vector<uint32_t>& values, int tag) {
+        auto input = openzl::Input::refNumeric(values.data(), sizeof(uint32_t), values.size());
         input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, tag);
         inputs.emplace_back(std::move(input));
     };
-    addControl(storage.fieldIds, kStructuredFieldIdTag, kStructuredControlFieldIds, fieldIdsScratch);
-    addControl(storage.fieldTypes, kStructuredFieldTypeTag, kStructuredControlFieldTypes, fieldTypesScratch);
-    addControl(storage.fieldLengths, kStructuredFieldLengthTag, kStructuredControlFieldLengths, fieldLengthsScratch);
+    addControl(storage.fieldIds, kStructuredFieldIdTag);
+    addControl(storage.fieldTypes, kStructuredFieldTypeTag);
+    addControl(storage.fieldLengths, kStructuredFieldLengthTag);
 
     for (const auto& field : storage.valueStreams) {
         openzl::Input input = [&field]() {
