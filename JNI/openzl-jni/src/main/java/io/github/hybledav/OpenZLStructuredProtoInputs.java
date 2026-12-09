@@ -5,6 +5,7 @@ import com.google.protobuf.ByteString;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 
 /**
@@ -12,6 +13,9 @@ import java.util.List;
  * logical value streams are separated by field path rather than protobuf primitive type.
  */
 public final class OpenZLStructuredProtoInputs {
+    private static final int RETAINED_FIELD_BUFFER_BYTES = 1024 * 1024;
+    private static final int MAX_RETAINED_STREAM_BYTES = 256 * 1024;
+    private static final int SMALL_FIELD_BUFFER_BYTES = 16 * 1024;
     private static final int FNV_OFFSET_BASIS = 0x811c9dc5;
     private static final int FNV_PRIME = 0x01000193;
 
@@ -39,14 +43,27 @@ public final class OpenZLStructuredProtoInputs {
     private final ByteAccumulator fieldLengths = new ByteAccumulator();
     private FieldStream[] fields = new FieldStream[16];
     private int fieldCount;
+    private int cachedFieldCount;
 
     public OpenZLStructuredProtoInputs reset() {
         fieldIds.reset();
         fieldTypes.reset();
         fieldLengths.reset();
+        int remaining = RETAINED_FIELD_BUFFER_BYTES;
         for (int i = 0; i < fieldCount; i++) {
-            fields[i].reset();
+            FieldStream stream = fields[i];
+            long capacity = stream.capacity();
+            if (capacity > remaining || capacity > MAX_RETAINED_STREAM_BYTES || stream.hasUnderusedBuffer()) {
+                fields[i] = null;
+            } else {
+                stream.reset();
+                remaining -= capacity;
+            }
         }
+        if (fieldCount < cachedFieldCount) {
+            Arrays.fill(fields, fieldCount, cachedFieldCount, null);
+        }
+        cachedFieldCount = fieldCount;
         fieldCount = 0;
         return this;
     }
@@ -258,13 +275,18 @@ public final class OpenZLStructuredProtoInputs {
             System.arraycopy(fields, 0, grown, 0, fields.length);
             fields = grown;
         }
-        FieldStream stream = new FieldStream(fieldTag, kind);
+        FieldStream stream = fields[fieldCount];
+        if (stream == null || stream.kind != kind.code) {
+            stream = new FieldStream(fieldTag, kind);
+        } else {
+            stream.tag = fieldTag;
+        }
         fields[fieldCount++] = stream;
         return stream;
     }
 
     static final class FieldStream {
-        final int tag;
+        int tag;
         final int kind;
         final ByteAccumulator data = new ByteAccumulator();
         final ByteAccumulator lengths;
@@ -277,6 +299,14 @@ public final class OpenZLStructuredProtoInputs {
 
         int lengthsSize() {
             return lengths == null ? 0 : lengths.size();
+        }
+
+        long capacity() {
+            return (long) data.capacity() + (lengths == null ? 0 : lengths.capacity());
+        }
+
+        boolean hasUnderusedBuffer() {
+            return data.isUnderused() || (lengths != null && lengths.isUnderused());
         }
 
         void reset() {
@@ -335,6 +365,15 @@ public final class OpenZLStructuredProtoInputs {
 
         int size() {
             return size;
+        }
+
+        int capacity() {
+            return data.capacity();
+        }
+
+        boolean isUnderused() {
+            int capacity = data.capacity();
+            return capacity > SMALL_FIELD_BUFFER_BYTES && size < capacity / 4;
         }
 
         void reset() {
