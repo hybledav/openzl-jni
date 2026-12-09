@@ -1,0 +1,135 @@
+package io.github.hybledav;
+
+import com.google.protobuf.Descriptors;
+
+import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
+
+/**
+ * Compression and training for protobuf field streams. Register the message schema with
+ * {@link OpenZLProtobuf#registerSchema(Descriptors.Descriptor)} before using these operations.
+ */
+public final class OpenZLStructuredProtobuf {
+    private OpenZLStructuredProtobuf() {}
+
+    public static byte[] compress(OpenZLStructuredProtoInputs inputs, byte[] compressor, Descriptors.Descriptor descriptor) {
+        if (inputs == null) {
+            throw new NullPointerException("inputs");
+        }
+        if (descriptor == null) {
+            throw new NullPointerException("descriptor");
+        }
+        OpenZLNative.load();
+        byte[] compressed = compressStructuredNative(inputs, compressor, descriptor.getFullName());
+        if (compressed == null) {
+            throw new IllegalStateException("Native structured protobuf compression failed");
+        }
+        return compressed;
+    }
+
+    /** Writes a frame into a writable direct buffer, starting at its current position. Based on the
+     * required frame size, returns {@code -size - 1} if the buffer is too small. On success, the
+     * limit is set to the end of the frame and the position is preserved. */
+    public static int compressInto(OpenZLStructuredProtoInputs inputs,
+                                   byte[] compressor,
+                                   Descriptors.Descriptor descriptor,
+                                   ByteBuffer output) {
+        if (inputs == null) {
+            throw new NullPointerException("inputs");
+        }
+        if (descriptor == null) {
+            throw new NullPointerException("descriptor");
+        }
+        if (output == null) {
+            throw new NullPointerException("output");
+        }
+        if (!output.isDirect()) {
+            throw new IllegalArgumentException("output must be a direct ByteBuffer");
+        }
+        if (output.isReadOnly()) {
+            throw new ReadOnlyBufferException();
+        }
+        OpenZLNative.load();
+        int outputPosition = output.position();
+        int written = compressStructuredIntoNative(
+                inputs,
+                compressor,
+                descriptor.getFullName(),
+                output,
+                outputPosition,
+                output.remaining());
+        if (written >= 0) {
+            output.limit(outputPosition + written);
+            output.position(outputPosition);
+        }
+        return written;
+    }
+
+    public static byte[] decompress(byte[] payload, Descriptors.Descriptor descriptor) {
+        if (payload == null) {
+            throw new NullPointerException("payload");
+        }
+        if (descriptor == null) {
+            throw new NullPointerException("descriptor");
+        }
+        OpenZLNative.load();
+        byte[] proto = decompressStructuredNative(payload, descriptor.getFullName());
+        if (proto == null) {
+            throw new IllegalStateException("Native structured protobuf decompression failed");
+        }
+        return proto;
+    }
+
+    public static byte[][] train(byte[][] samples, TrainOptions options, Descriptors.Descriptor descriptor) {
+        if (samples == null) {
+            throw new NullPointerException("samples");
+        }
+        if (descriptor == null) {
+            throw new NullPointerException("descriptor");
+        }
+        for (int i = 0; i < samples.length; i++) {
+            if (samples[i] == null) {
+                throw new NullPointerException("samples[" + i + "]");
+            }
+        }
+        TrainOptions opts = options == null ? new TrainOptions() : options;
+        OpenZLNative.load();
+        byte[][] trained = trainStructuredNative(
+                samples,
+                opts.maxTimeSecs,
+                opts.threads,
+                opts.numSamples,
+                opts.paretoFrontier,
+                descriptor.getFullName());
+        if (trained == null) {
+            throw new IllegalStateException("Native structured protobuf training failed");
+        }
+        return trained;
+    }
+
+    public static byte[] compressSample(byte[] sample, byte[] compressor, Descriptors.Descriptor descriptor) {
+        if (sample == null) {
+            throw new NullPointerException("sample");
+        }
+        if (descriptor == null) {
+            throw new NullPointerException("descriptor");
+        }
+        OpenZLNative.load();
+        byte[] compressed = compressStructuredSampleNative(sample, compressor, descriptor.getFullName());
+        if (compressed == null) {
+            throw new IllegalStateException("Native structured protobuf sample compression failed");
+        }
+        return compressed;
+    }
+
+    private static native byte[] compressStructuredNative(OpenZLStructuredProtoInputs inputs, byte[] compressor, String typeName);
+    private static native int compressStructuredIntoNative(OpenZLStructuredProtoInputs inputs,
+                                                           byte[] compressor,
+                                                           String typeName,
+                                                           ByteBuffer output,
+                                                           int outputPosition,
+                                                           int outputLength);
+    private static native byte[] decompressStructuredNative(byte[] payload, String typeName);
+    private static native byte[][] trainStructuredNative(byte[][] samples, int maxTimeSecs, int threads, int numSamples, boolean paretoFrontier, String typeName);
+    private static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String typeName);
+}

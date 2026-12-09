@@ -143,6 +143,14 @@ Key features:
 
 ---
 
+## Structured Protobuf
+
+Register the message descriptor with `OpenZLProtobuf.registerSchema`. Write the
+message's fields into `OpenZLStructuredProtoInputs`, then use
+`OpenZLStructuredProtobuf` to compress or decode a frame. Pass a serialized
+graph to use a trained compressor, or pass `null` to use the default graph for
+that descriptor. The input buffer is reusable on its owning thread.
+
 ## Quick Usage
 
 ```java

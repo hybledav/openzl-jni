@@ -1,0 +1,100 @@
+package io.github.hybledav;
+
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DescriptorProtos;
+import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type;
+import com.google.protobuf.Descriptors;
+import com.google.protobuf.DynamicMessage;
+import org.junit.jupiter.api.Test;
+
+import java.nio.ByteBuffer;
+import java.nio.ReadOnlyBufferException;
+import java.util.Arrays;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class TestStructuredProtoDecode {
+    private static final String LABEL = "líneas 🌍";
+    private static final byte[] PAYLOAD = {0, (byte) 0xff, (byte) 0x80};
+    private static final double NAN = Double.longBitsToDouble(0x7ff8000000000034L);
+
+    @Test
+    void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
+        var file = DescriptorProtos.FileDescriptorProto.newBuilder()
+                .setName("structured_decode_test.proto").setPackage("structured_decode_test").setSyntax("proto2")
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Item")
+                        .addField(field("label", 1, Type.TYPE_STRING))
+                        .addField(field("value", 2, Type.TYPE_DOUBLE)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Batch")
+                        .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
+                                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("payload", 2, Type.TYPE_BYTES)))
+                .build();
+        var descriptor = Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[0]);
+        var batch = descriptor.findMessageTypeByName("Batch");
+        var item = descriptor.findMessageTypeByName("Item");
+        var items = batch.findFieldByNumber(1);
+        byte[] expected = DynamicMessage.newBuilder(batch)
+                .addRepeatedField(items, item(item, LABEL, NAN))
+                .addRepeatedField(items, item(item, "", -0.0))
+                .setField(batch.findFieldByNumber(2), ByteString.copyFrom(PAYLOAD)).build().toByteArray();
+
+        OpenZLProtobuf.registerSchema(batch);
+        for (boolean reordered : new boolean[] {false, true}) {
+            var input = sample(reordered);
+            byte[] frame = OpenZLStructuredProtobuf.compress(input, null, batch);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+            byte[] fromSample = OpenZLStructuredProtobuf.compressSample(input.snapshot(), null, batch);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(fromSample, batch));
+
+            ByteBuffer output = ByteBuffer.allocateDirect(frame.length + 7);
+            output.position(7);
+            assertThrows(ReadOnlyBufferException.class, () ->
+                    OpenZLStructuredProtobuf.compressInto(input, null, batch, output.asReadOnlyBuffer()));
+            int written = OpenZLStructuredProtobuf.compressInto(input, null, batch, output);
+            assertTrue(written > 0);
+            assertEquals(7, output.position());
+            assertEquals(written, output.remaining());
+            byte[] direct = new byte[written];
+            output.get(direct);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(direct, batch));
+
+            byte[] truncated = Arrays.copyOf(frame, frame.length - 1);
+            assertThrows(IllegalStateException.class, () ->
+                    OpenZLStructuredProtobuf.decompress(truncated, batch));
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+        }
+    }
+
+    private static DescriptorProtos.FieldDescriptorProto.Builder field(String name, int number, Type type) {
+        return DescriptorProtos.FieldDescriptorProto.newBuilder().setName(name).setNumber(number).setType(type)
+                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_OPTIONAL);
+    }
+
+    private static DynamicMessage item(Descriptors.Descriptor type, String label, double value) {
+        return DynamicMessage.newBuilder(type).setField(type.findFieldByNumber(1), label)
+                .setField(type.findFieldByNumber(2), value).build();
+    }
+
+    private static OpenZLStructuredProtoInputs sample(boolean reordered) {
+        var inputs = new OpenZLStructuredProtoInputs();
+        int root = OpenZLStructuredProtoInputs.rootPathHash();
+        int path = OpenZLStructuredProtoInputs.extendPathHash(root, 1);
+        int labelTag = OpenZLStructuredProtoInputs.fieldTag(path, 1);
+        int valueTag = OpenZLStructuredProtoInputs.fieldTag(path, 2);
+        inputs.writeRepeatedMessageHeader(1, 2);
+        if (reordered) inputs.writeDoubleField(2, valueTag, NAN);
+        inputs.writeStringField(1, labelTag, LABEL);
+        if (!reordered) inputs.writeDoubleField(2, valueTag, NAN);
+        inputs.writeStop();
+        inputs.writeStringField(1, labelTag, "");
+        inputs.writeDoubleField(2, valueTag, -0.0);
+        inputs.writeStop();
+        inputs.writeBytesField(2, OpenZLStructuredProtoInputs.fieldTag(root, 2), ByteString.copyFrom(PAYLOAD));
+        inputs.writeStop();
+        return inputs;
+    }
+}

@@ -72,6 +72,7 @@ add_library(openzl_jni SHARED
     ${OPENZL_JNI_DIR}/OpenZLCompressor.cpp
     ${OPENZL_JNI_DIR}/OpenZLNativeSupport.cpp
     ${OPENZL_JNI_DIR}/OpenZLProtobuf.cpp
+    ${OPENZL_JNI_DIR}/protobuf/StructuredProto.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorArrays.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorDirect.cpp
     ${OPENZL_JNI_DIR}/compressor/OpenZLCompressorMetadata.cpp
