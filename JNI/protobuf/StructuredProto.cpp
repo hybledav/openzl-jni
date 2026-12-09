@@ -365,6 +365,7 @@ struct StructuredDecodedFrame {
     std::unique_ptr<StructuredValueCursor> fieldLengths;
     std::unordered_map<int, std::unique_ptr<StructuredValueCursor>> values;
     std::deque<std::unique_ptr<StructuredValueCursor>> orderedValues;
+    size_t remainingTypeWords = 0;
 };
 
 void stripStructuredControlHeader(StructuredValueCursor& cursor)
@@ -416,10 +417,34 @@ uint32_t readLengthControl(StructuredDecodedFrame& frame)
     return value;
 }
 
+uint32_t readStructuredFieldType(StructuredDecodedFrame& frame)
+{
+    if (frame.remainingTypeWords == 0) {
+        throw std::runtime_error("Structured protobuf message missing STOP");
+    }
+    uint32_t type = 0;
+    readLE(frame.fieldTypes->data, type);
+    --frame.remainingTypeWords;
+    return type;
+}
+
+uint32_t readRepeatedMessageCount(StructuredDecodedFrame& frame)
+{
+    const auto count = readLengthControl(frame);
+    // Each child needs a STOP and the parent still needs its own STOP.
+    if (count >= frame.remainingTypeWords) {
+        throw std::runtime_error("Structured protobuf message count exceeds remaining records");
+    }
+    return count;
+}
+
 std::string readStringValue(StructuredValueCursor& cursor, uint32_t expectedLength)
 {
     if (cursor.output.type != openzl::Type::String) {
         throw std::runtime_error("Structured field stream is not string-typed");
+    }
+    if (cursor.stringIndex >= cursor.output.stringLengths.size()) {
+        throw std::runtime_error("Structured field stream missing string length");
     }
     uint32_t actualLength = cursor.output.stringLengths[cursor.stringIndex++];
     if (actualLength != expectedLength) {
@@ -499,9 +524,8 @@ size_t readStructuredMessage(
     const auto ref = message.GetReflection();
     const auto desc = message.GetDescriptor();
     size_t total = 0;
-    while (!frame.fieldTypes->data.atEnd()) {
-        uint32_t fieldType = 0;
-        readLE(frame.fieldTypes->data, fieldType);
+    for (;;) {
+        const auto fieldType = readStructuredFieldType(frame);
         total += sizeof(uint32_t);
         if (fieldType == openzl::protobuf::kStop) {
             return total;
@@ -525,7 +549,7 @@ size_t readStructuredMessage(
                 auto* nested = ref->MutableMessage(&message, field);
                 total += readStructuredMessage(*nested, frame, childHash);
             } else {
-                uint32_t count = readLengthControl(frame);
+                const auto count = readRepeatedMessageCount(frame);
                 total += sizeof(uint32_t);
                 for (uint32_t i = 0; i < count; ++i) {
                     auto* nested = ref->AddMessage(&message, field);
@@ -546,7 +570,6 @@ size_t readStructuredMessage(
                 cursor,
                 frame);
     }
-    return total;
 }
 
 StructuredDecodedFrame decodeStructuredFrame(const std::string& compressed)
@@ -665,6 +688,8 @@ StructuredDecodedFrame decodeStructuredFrame(const std::string& compressed)
         }
         throw std::runtime_error(details);
     }
+    constexpr size_t controlHeaderWords = 2;
+    frame.remainingTypeWords = frame.fieldTypes->output.bytes.size() / sizeof(uint32_t) - controlHeaderWords;
     return frame;
 }
 
