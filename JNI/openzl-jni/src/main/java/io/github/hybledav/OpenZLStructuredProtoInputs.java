@@ -380,14 +380,14 @@ public final class OpenZLStructuredProtoInputs {
             size += 8;
         }
 
+        // Relative appends reuse this buffer's position. JNI reads from its base address using size.
         void writeBytes(byte[] value) {
             if (value.length == 0) {
                 return;
             }
             ensure(value.length);
-            ByteBuffer target = data.duplicate();
-            target.position(size);
-            target.put(value);
+            data.position(size);
+            data.put(value);
             size += value.length;
         }
 
@@ -396,9 +396,8 @@ public final class OpenZLStructuredProtoInputs {
                 return;
             }
             ensure(value.size());
-            ByteBuffer target = data.duplicate();
-            target.position(size);
-            value.copyTo(target);
+            data.position(size);
+            value.copyTo(data);
             size += value.size();
         }
 
@@ -412,10 +411,8 @@ public final class OpenZLStructuredProtoInputs {
                 newCapacity <<= 1;
             }
             ByteBuffer next = allocate(newCapacity);
-            ByteBuffer source = data.duplicate();
-            source.clear();
-            source.limit(size);
-            next.put(source);
+            data.position(0).limit(size);
+            next.put(data);
             data = next;
         }
 
