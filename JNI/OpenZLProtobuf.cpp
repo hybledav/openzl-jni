@@ -1605,6 +1605,85 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
     }
 }
 
+extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_evaluateSamplesNative(
+        JNIEnv* env,
+        jclass,
+        jobjectArray samples,
+        jobjectArray graphs,
+        jstring messageType)
+{
+    auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
+    if (!DescriptorRegistry::instance().hasType(typeName)) {
+        throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
+        return nullptr;
+    }
+    const auto sampleCount = env->GetArrayLength(samples);
+    const auto graphCount = env->GetArrayLength(graphs);
+    if (graphCount > std::numeric_limits<jsize>::max() / 2) {
+        throwIllegalArgument(env, "Too many structured protobuf graphs");
+        return nullptr;
+    }
+
+    try {
+        auto readSample = [env, samples](size_t idx) {
+            if (env->ExceptionCheck()) {
+                throw std::runtime_error("Unable to read structured protobuf sample");
+            }
+            auto sample = static_cast<jbyteArray>(env->GetObjectArrayElement(samples, static_cast<jsize>(idx)));
+            if (!sample) {
+                throw std::runtime_error("Unable to read structured protobuf sample");
+            }
+            auto payload = copyArray(env, sample);
+            env->DeleteLocalRef(sample);
+            if (env->ExceptionCheck()) {
+                throw std::runtime_error("Unable to read structured protobuf sample");
+            }
+            return payload;
+        };
+        auto compressorAt = [&](size_t idx) -> StructuredProtoCompressor& {
+            if (env->ExceptionCheck()) {
+                throw std::runtime_error("Unable to read structured protobuf graph");
+            }
+            auto graph = static_cast<jbyteArray>(env->GetObjectArrayElement(graphs, static_cast<jsize>(idx)));
+            if (env->ExceptionCheck()) {
+                throw std::runtime_error("Unable to read structured protobuf graph");
+            }
+            if (!graph) {
+                return defaultStructuredCompressor(typeName);
+            }
+            auto payload = copyArray(env, graph);
+            env->DeleteLocalRef(graph);
+            if (env->ExceptionCheck()) {
+                throw std::runtime_error("Unable to read structured protobuf graph");
+            }
+            return explicitStructuredCompressor(typeName, payload);
+        };
+        auto stats = openzl::protobuf::evaluateStructuredProto(sampleCount, readSample, graphCount, compressorAt);
+        if (env->ExceptionCheck()) {
+            return nullptr;
+        }
+        std::vector<jlong> pairs;
+        pairs.reserve(stats.size() * 2);
+        for (const auto& result : stats) {
+            pairs.push_back(result.bytes);
+            pairs.push_back(result.nanos);
+        }
+        auto out = env->NewLongArray(static_cast<jsize>(pairs.size()));
+        if (out != nullptr && !pairs.empty()) {
+            env->SetLongArrayRegion(out, 0, static_cast<jsize>(pairs.size()), pairs.data());
+        }
+        return out;
+    } catch (const std::exception& ex) {
+        if (!env->ExceptionCheck()) {
+            throwIllegalState(env, ex.what());
+        }
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredSampleNative(
         JNIEnv* env,
         jclass,
