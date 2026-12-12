@@ -1,6 +1,7 @@
 #include "StructuredProto.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -693,8 +694,19 @@ void appendStructuredDelimited(std::string& wire, uint32_t field, std::string_vi
     wire.append(value);
 }
 
+struct DirectFieldCacheEntry {
+    const google::protobuf::FieldDescriptor* descriptor = nullptr;
+    StructuredValueCursor* cursor = nullptr;
+};
+
+// One cache belongs to one descriptor and field path within the current frame.
+// Repeated submessages share it, while sparse or high field numbers retain the
+// existing schema lookup. The cursor is filled lazily to preserve stream order.
+using DirectFieldCache = std::array<DirectFieldCacheEntry, 16>;
+
 bool writeDirectStructuredWire(const google::protobuf::Descriptor& descriptor,
-        StructuredDecodedFrame& frame, uint32_t pathHash, std::string& wire)
+        StructuredDecodedFrame& frame, uint32_t pathHash, std::string& wire,
+        DirectFieldCache& fields)
 {
     using Field = google::protobuf::FieldDescriptor;
     using WireFormat = google::protobuf::internal::WireFormatLite;
@@ -712,16 +724,23 @@ bool writeDirectStructuredWire(const google::protobuf::Descriptor& descriptor,
             return false;
         }
         previousField = fieldId;
-        const auto* field = descriptor.FindFieldByNumber(static_cast<int>(fieldId));
+        DirectFieldCacheEntry uncached;
+        // The ordering check above excludes field number zero.
+        auto& cached = fieldId <= fields.size() ? fields[fieldId - 1] : uncached;
+        if (cached.descriptor == nullptr) {
+            cached.descriptor = descriptor.FindFieldByNumber(static_cast<int>(fieldId));
+        }
+        const auto* field = cached.descriptor;
         if (field == nullptr || fieldType != static_cast<uint32_t>(field->cpp_type())) {
             return false;
         }
         if (field->type() == Field::TYPE_MESSAGE) {
             const auto childHash = structuredExtendPathHash(pathHash, fieldId);
             const auto count = field->is_repeated() ? readRepeatedMessageCount(frame) : 1;
+            DirectFieldCache childFields{};
             for (uint32_t i = 0; i < count; ++i) {
                 nested.clear();
-                if (!writeDirectStructuredWire(*field->message_type(), frame, childHash, nested)
+                if (!writeDirectStructuredWire(*field->message_type(), frame, childHash, nested, childFields)
                         || nested.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
                     return false;
                 }
@@ -729,7 +748,10 @@ bool writeDirectStructuredWire(const google::protobuf::Descriptor& descriptor,
             }
             continue;
         }
-        auto& cursor = requireStructuredCursor(frame, structuredFieldTag(pathHash, fieldId));
+        if (cached.cursor == nullptr) {
+            cached.cursor = &requireStructuredCursor(frame, structuredFieldTag(pathHash, fieldId));
+        }
+        auto& cursor = *cached.cursor;
         switch (field->type()) {
             case Field::TYPE_DOUBLE:
             case Field::TYPE_FIXED64:
@@ -868,7 +890,8 @@ std::string decompressStructuredProto(
     const auto& descriptor = *message.GetDescriptor();
     std::unordered_map<const google::protobuf::Descriptor*, unsigned> depths;
     if (directStructuredWireDepth(descriptor, 16, depths) != 0) {
-        if (writeDirectStructuredWire(descriptor, frame, kStructuredRootPathHash, proto)) {
+        DirectFieldCache fields{};
+        if (writeDirectStructuredWire(descriptor, frame, kStructuredRootPathHash, proto, fields)) {
             if (proto.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
                 throw std::runtime_error("Failed to serialize structured protobuf message");
             }
