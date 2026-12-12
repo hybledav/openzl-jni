@@ -122,6 +122,33 @@ public final class OpenZLStructuredProtobuf {
         return compressed;
     }
 
+    /**
+     * Scores a batch of serialized field-stream snapshots against each graph.
+     * Each result is a pair of compressed bytes and compression nanoseconds.
+     * A negative byte count marks a graph that could not encode the window.
+     * A null graph requests the default compressor.
+     */
+    public static long[] evaluateSamples(byte[][] samples, byte[][] graphs, Descriptors.Descriptor descriptor) {
+        if (samples == null || graphs == null || descriptor == null) {
+            throw new NullPointerException("samples, graphs and descriptor are required");
+        }
+        for (byte[] sample : samples) {
+            if (sample == null) {
+                throw new NullPointerException("sample");
+            }
+        }
+        if (graphs.length == 0) {
+            return new long[0];
+        }
+        OpenZLNative.load();
+        long[] result = evaluateSamplesNative(samples, graphs, descriptor.getFullName());
+        if (result == null) {
+            throw new IllegalStateException("Native structured protobuf evaluation failed");
+        }
+        return result;
+    }
+
+    private static native long[] evaluateSamplesNative(byte[][] samples, byte[][] graphs, String typeName);
     private static native byte[] compressStructuredNative(OpenZLStructuredProtoInputs inputs, byte[] compressor, String typeName);
     private static native int compressStructuredIntoNative(OpenZLStructuredProtoInputs inputs,
                                                            byte[] compressor,

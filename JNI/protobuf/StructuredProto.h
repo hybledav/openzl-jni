@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -46,12 +47,24 @@ class StructuredProtoCompressor {
 
     std::string compress(const std::vector<Input>& inputs);
     std::string compressSample(const std::string& sample);
+    size_t compressInto(poly::span<char> output, const std::vector<Input>& inputs);
 
    private:
     void configure();
     Compressor compressor_;
     CCtx cctx_;
 };
+
+struct StructuredProtoEvaluation {
+    int64_t bytes = 0;
+    int64_t nanos = 0;
+};
+
+std::vector<StructuredProtoEvaluation> evaluateStructuredProto(
+        size_t sampleCount,
+        const std::function<std::string(size_t)>& readSample,
+        size_t compressorCount,
+        const std::function<StructuredProtoCompressor&(size_t)>& compressorAt);
 
 // Reconstructs and serializes the message described by the supplied prototype.
 // Clears its existing fields before restoring the decoded data.

@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <chrono>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <unordered_map>
@@ -754,6 +756,13 @@ std::string StructuredProtoCompressor::compress(const std::vector<Input>& inputs
     return cctx_.compress(inputs);
 }
 
+size_t StructuredProtoCompressor::compressInto(
+        poly::span<char> output,
+        const std::vector<Input>& inputs)
+{
+    return cctx_.compress(output, inputs);
+}
+
 std::string StructuredProtoCompressor::compressSample(const std::string& sample)
 {
     const auto storage = parseStructuredSample(sample);
@@ -823,6 +832,65 @@ std::vector<std::string> trainStructuredProto(
         graphs.emplace_back(std::move(result.serializedCompressor));
     }
     return graphs;
+}
+
+std::vector<StructuredProtoEvaluation> evaluateStructuredProto(
+        size_t sampleCount,
+        const std::function<std::string(size_t)>& readSample,
+        size_t compressorCount,
+        const std::function<StructuredProtoCompressor&(size_t)>& compressorAt)
+{
+    std::vector<StructuredProtoCompressor*> compressors(compressorCount, nullptr);
+    std::vector<StructuredProtoEvaluation> results(compressorCount);
+    for (size_t idx = 0; idx < compressorCount; ++idx) {
+        try {
+            compressors[idx] = &compressorAt(idx);
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const std::exception&) {
+            results[idx].bytes = -1;
+        }
+    }
+
+    std::vector<char> output;
+    for (size_t sample = 0; sample < sampleCount; ++sample) {
+        const auto storage = parseStructuredSample(readSample(sample));
+        const auto inputs = buildStructuredInputs(storage);
+        size_t bound = 0;
+        for (const auto& input : inputs) {
+            const size_t contentSize = input.contentSize()
+                    + (input.type() == Type::String ? input.numElts() * sizeof(uint32_t) : 0);
+            const size_t streamBound = openzl::compressBound(contentSize);
+            if (streamBound > std::numeric_limits<size_t>::max() - bound) {
+                throw std::length_error("Structured protobuf output size bound overflow");
+            }
+            bound += streamBound;
+        }
+        if (bound > output.size()) {
+            output.resize(bound);
+        }
+        for (size_t idx = 0; idx < compressorCount; ++idx) {
+            auto& result = results[idx];
+            if (result.bytes < 0) {
+                continue;
+            }
+            try {
+                const auto started = std::chrono::steady_clock::now();
+                const size_t written = compressors[idx]->compressInto({output.data(), bound}, inputs);
+                const auto elapsed = std::chrono::steady_clock::now() - started;
+                if (written > static_cast<uint64_t>(std::numeric_limits<int64_t>::max() - result.bytes)) {
+                    throw std::length_error("Structured protobuf evaluation size overflow");
+                }
+                result.bytes += static_cast<int64_t>(written);
+                result.nanos += std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
+            } catch (const std::bad_alloc&) {
+                throw;
+            } catch (const std::exception&) {
+                result = {-1, 0};
+            }
+        }
+    }
+    return results;
 }
 
 } // namespace openzl::protobuf

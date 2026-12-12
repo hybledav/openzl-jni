@@ -22,6 +22,32 @@ class TestStructuredProtoDecode {
     private static final double NAN = Double.longBitsToDouble(0x7ff8000000000034L);
 
     @Test
+    void evaluatesSnapshotsWithTheSameSizesAndIsolatesRejectedGraphs() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var empty = new OpenZLStructuredProtoInputs();
+        empty.writeStop();
+        byte[][] samples = {sample(false).snapshot(), sample(true).snapshot(), empty.snapshot()};
+        byte[][] graphs = {null, new byte[0], null};
+        long expectedBytes = 0;
+        for (byte[] input : samples) {
+            expectedBytes += OpenZLStructuredProtobuf.compressSample(input, null, batch).length;
+        }
+
+        long[] result = OpenZLStructuredProtobuf.evaluateSamples(samples, graphs, batch);
+
+        assertEquals(6, result.length);
+        assertEquals(expectedBytes, result[0]);
+        assertTrue(result[1] > 0);
+        assertEquals(-1, result[2]);
+        assertEquals(0, result[3]);
+        assertEquals(expectedBytes, result[4]);
+        assertTrue(result[5] > 0);
+        assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.evaluateSamples(
+                new byte[][] {new byte[0]}, new byte[][] {null}, batch));
+    }
+
+    @Test
     void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
         var descriptor = testSchema();
         var batch = descriptor.findMessageTypeByName("Batch");
