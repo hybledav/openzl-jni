@@ -76,6 +76,21 @@ class TestStructuredProtoDecode {
         assertTrue(graphs.length > 0);
     }
 
+    @Test
+    void rejectsIncompleteStructuredMessages() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+
+        byte[] missingStop = OpenZLStructuredProtobuf.compress(new OpenZLStructuredProtoInputs(), null, batch);
+        assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.decompress(missingStop, batch));
+
+        var incomplete = new OpenZLStructuredProtoInputs();
+        incomplete.writeRepeatedMessageHeader(1, 1);
+        incomplete.writeStop();
+        byte[] missingChild = OpenZLStructuredProtobuf.compress(incomplete, null, batch);
+        assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.decompress(missingChild, batch));
+    }
+
     private static Descriptors.FileDescriptor testSchema() throws Descriptors.DescriptorValidationException {
         var file = DescriptorProtos.FileDescriptorProto.newBuilder()
                 .setName("structured_decode_test.proto").setPackage("structured_decode_test").setSyntax("proto2")
