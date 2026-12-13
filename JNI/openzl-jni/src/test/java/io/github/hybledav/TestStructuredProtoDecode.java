@@ -91,6 +91,45 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void preservesEarlierBytesWhenAFieldStreamGrows() throws Exception {
+        var descriptor = testSchema();
+        var batch = descriptor.findMessageTypeByName("Batch");
+        var item = descriptor.findMessageTypeByName("Item");
+        var items = batch.findFieldByNumber(1);
+        String large = LABEL.repeat(128);
+        ByteString smallBytes = ByteString.copyFrom(PAYLOAD);
+        ByteString largeBytes = ByteString.copyFromUtf8(LABEL.repeat(32)).concat(ByteString.copyFromUtf8(large));
+        var inputs = new OpenZLStructuredProtoInputs();
+        int root = OpenZLStructuredProtoInputs.rootPathHash();
+        int nested = OpenZLStructuredProtoInputs.extendPathHash(root, 1);
+        int tag = OpenZLStructuredProtoInputs.fieldTag(nested, 1);
+        int bytesTag = OpenZLStructuredProtoInputs.fieldTag(nested, 3);
+        inputs.writeRepeatedMessageHeader(1, 2);
+        inputs.writeStringField(1, tag, LABEL);
+        inputs.writeBytesField(3, bytesTag, smallBytes);
+        inputs.writeStop();
+        inputs.writeStringField(1, tag, large);
+        inputs.writeBytesField(3, bytesTag, largeBytes);
+        inputs.writeStop();
+        inputs.writeStop();
+
+        var expected = DynamicMessage.newBuilder(batch)
+                .addRepeatedField(items, DynamicMessage.newBuilder(item)
+                        .setField(item.findFieldByNumber(1), LABEL)
+                        .setField(item.findFieldByNumber(3), smallBytes).build())
+                .addRepeatedField(items, DynamicMessage.newBuilder(item)
+                        .setField(item.findFieldByNumber(1), large)
+                        .setField(item.findFieldByNumber(3), largeBytes).build())
+                .build().toByteArray();
+
+        OpenZLProtobuf.registerSchema(batch);
+        byte[] frame = OpenZLStructuredProtobuf.compress(inputs, null, batch);
+        assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+        byte[] fromSample = OpenZLStructuredProtobuf.compressSample(inputs.snapshot(), null, batch);
+        assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(fromSample, batch));
+    }
+
+    @Test
     void trainsWithVaryingSnapshotSizes() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);
@@ -127,7 +166,8 @@ class TestStructuredProtoDecode {
                 .setName("structured_decode_test.proto").setPackage("structured_decode_test").setSyntax("proto2")
                 .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Item")
                         .addField(field("label", 1, Type.TYPE_STRING))
-                        .addField(field("value", 2, Type.TYPE_DOUBLE)))
+                        .addField(field("value", 2, Type.TYPE_DOUBLE))
+                        .addField(field("payload", 3, Type.TYPE_BYTES)))
                 .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("Batch")
                         .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
                                 .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
