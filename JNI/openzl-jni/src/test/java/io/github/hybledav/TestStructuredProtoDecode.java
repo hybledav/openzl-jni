@@ -48,6 +48,26 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void batchedEvaluationMatchesSingleSampleEncodingForATrainedGraph() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        byte[][] samples = {sample(false).snapshot(), sample(true).snapshot()};
+        var options = new TrainOptions();
+        options.numSamples = samples.length;
+        byte[][] trained = OpenZLStructuredProtobuf.train(samples, options, batch);
+        assertTrue(trained.length > 0);
+
+        long expectedBytes = 0;
+        for (byte[] input : samples) {
+            expectedBytes += OpenZLStructuredProtobuf.compressSample(input, trained[0], batch).length;
+        }
+        long[] result = OpenZLStructuredProtobuf.evaluateSamples(samples, new byte[][] {trained[0]}, batch);
+        assertEquals(2, result.length);
+        assertEquals(expectedBytes, result[0]);
+        assertTrue(result[1] > 0);
+    }
+
+    @Test
     void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
         var descriptor = testSchema();
         var batch = descriptor.findMessageTypeByName("Batch");

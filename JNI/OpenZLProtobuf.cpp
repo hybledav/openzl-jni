@@ -1643,6 +1643,7 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLStructured
             }
             return payload;
         };
+        std::vector<std::unique_ptr<StructuredProtoCompressor>> evaluationGraphs;
         auto compressorAt = [&](size_t idx) -> StructuredProtoCompressor& {
             if (env->ExceptionCheck()) {
                 throw std::runtime_error("Unable to read structured protobuf graph");
@@ -1659,7 +1660,9 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLStructured
             if (env->ExceptionCheck()) {
                 throw std::runtime_error("Unable to read structured protobuf graph");
             }
-            return explicitStructuredCompressor(typeName, payload);
+            // Evaluation candidates are transient. Keep them out of the hot-path graph cache.
+            evaluationGraphs.push_back(std::make_unique<StructuredProtoCompressor>(payload));
+            return *evaluationGraphs.back();
         };
         auto stats = openzl::protobuf::evaluateStructuredProto(sampleCount, readSample, graphCount, compressorAt);
         if (env->ExceptionCheck()) {
