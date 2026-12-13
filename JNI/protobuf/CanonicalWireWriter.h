@@ -227,7 +227,8 @@ void appendValue(Reader& reader, const Field& field, Cursor& cursor, std::string
 }
 
 template <typename Reader>
-bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output)
+bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output,
+                  bool root = true)
 {
     uint32_t prior = 0;
     uint64_t oneofs = 0;
@@ -268,7 +269,7 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
                 reader.expectChild();
                 appendVarint(output, tag);
                 if (!appendDelimited(reader, output, [&] {
-                        return writeMessage(*field->message_type(), reader, nestedPath, output);
+                        return writeMessage(*field->message_type(), reader, nestedPath, output, false);
                     })) {
                     return false;
                 }
@@ -322,7 +323,7 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             }
         }
     }
-    reader.finishMessage(terminated);
+    reader.finishMessage(terminated, root);
     return !mapEntry || prior == 2;
 }
 

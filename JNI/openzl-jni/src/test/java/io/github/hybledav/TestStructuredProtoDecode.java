@@ -147,15 +147,44 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void acceptsOlderFramesThatOmitTheFinalStop() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        int root = OpenZLStructuredProtoInputs.rootPathHash();
+        int itemPath = OpenZLStructuredProtoInputs.extendPathHash(root, 1);
+        var items = batch.findFieldByNumber(1);
+        var expected = DynamicMessage.newBuilder(batch)
+                .addRepeatedField(items, item(items.getMessageType(), LABEL, 5))
+                .build().toByteArray();
+
+        for (boolean reordered : new boolean[] {false, true}) {
+            var inputs = new OpenZLStructuredProtoInputs();
+            inputs.writeRepeatedMessageHeader(1, 1);
+            int labelTag = OpenZLStructuredProtoInputs.fieldTag(itemPath, 1);
+            int valueTag = OpenZLStructuredProtoInputs.fieldTag(itemPath, 2);
+            if (reordered) inputs.writeDoubleField(2, valueTag, 5);
+            inputs.writeStringField(1, labelTag, LABEL);
+            if (!reordered) inputs.writeDoubleField(2, valueTag, 5);
+            inputs.writeStop();
+
+            var frame = OpenZLStructuredProtobuf.compress(inputs, null, batch);
+            assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+            var workspace = new OpenZLStructuredProtobuf.DecodeWorkspace(expected.length);
+            assertArrayEquals(expected, workspace.decompress(frame, frame.length, batch));
+            assertEquals(expected.length, workspace.length());
+        }
+
+        var empty = OpenZLStructuredProtobuf.compress(new OpenZLStructuredProtoInputs(), null, batch);
+        assertArrayEquals(new byte[0], OpenZLStructuredProtobuf.decompress(empty, batch));
+    }
+
+    @Test
     void rejectsIncompleteStructuredMessages() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);
 
-        byte[] missingStop = OpenZLStructuredProtobuf.compress(new OpenZLStructuredProtoInputs(), null, batch);
-        assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.decompress(missingStop, batch));
-
         var incomplete = new OpenZLStructuredProtoInputs();
-        incomplete.writeRepeatedMessageHeader(1, 1);
+        incomplete.writeRepeatedMessageHeader(1, 2);
         incomplete.writeStop();
         byte[] missingChild = OpenZLStructuredProtobuf.compress(incomplete, null, batch);
         assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.decompress(missingChild, batch));

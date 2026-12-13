@@ -416,8 +416,8 @@ uint32_t readStructuredFieldType(openzl::protobuf::StringReader& reader, size_t&
 
 void requireStructuredChildren(uint32_t count, size_t remainingTypeWords)
 {
-    // Each child needs a STOP and the parent still needs its own STOP.
-    if (count >= remainingTypeWords) {
+    // At minimum each child needs a STOP.
+    if (count > remainingTypeWords) {
         throw std::runtime_error("Structured protobuf message count exceeds remaining records");
     }
 }
@@ -503,12 +503,13 @@ StructuredValueCursor& requireStructuredCursor(StructuredDecodedFrame& frame, in
 size_t readStructuredMessage(
         openzl::protobuf::Message& message,
         StructuredDecodedFrame& frame,
-        uint32_t pathHash)
+        uint32_t pathHash,
+        bool root = false)
 {
     const auto ref = message.GetReflection();
     const auto desc = message.GetDescriptor();
     size_t total = 0;
-    for (;;) {
+    while (frame.remainingTypeWords != 0) {
         const auto fieldType = readStructuredFieldType(frame.fieldTypes->data, frame.remainingTypeWords);
         total += sizeof(uint32_t);
         if (fieldType == openzl::protobuf::kStop) {
@@ -555,6 +556,11 @@ size_t readStructuredMessage(
                 cursor,
                 frame);
     }
+    // Older producers could omit the final STOP of the outer message.
+    if (!root || !frame.fieldIds->data.atEnd() || !frame.fieldLengths->data.atEnd()) {
+        throw std::runtime_error("Structured protobuf message missing STOP");
+    }
+    return total;
 }
 
 StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>& outputs)
@@ -669,9 +675,11 @@ struct StructuredWireFrame {
         if (fieldTypes.atEnd()) reject("Structured protobuf nested message is truncated");
     }
 
-    void finishMessage(bool terminated) const
+    void finishMessage(bool terminated, bool root) const
     {
-        if (!terminated) reject("Structured protobuf message missing STOP");
+        if (!terminated && (!root || !fieldIds.atEnd() || !fieldLengths.atEnd())) {
+            reject("Structured protobuf message missing STOP");
+        }
     }
 
     [[noreturn]] void reject(const char* message) const { throw std::runtime_error(message); }
@@ -841,7 +849,7 @@ void decompressStructuredProtoTo(
         }
     }
     message.Clear();
-    readStructuredMessage(message, frame, kStructuredRootPathHash);
+    readStructuredMessage(message, frame, kStructuredRootPathHash, true);
     if (!message.SerializeToString(&proto)) {
         throw std::runtime_error("Failed to serialize structured protobuf message");
     }
