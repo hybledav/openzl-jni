@@ -13,6 +13,8 @@ import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -57,6 +59,35 @@ class TestStructuredProtoDecode {
                     OpenZLStructuredProtobuf.decompress(truncated, batch));
             assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
         }
+    }
+
+    @Test
+    void decodesIntoReusableStorageAndAllocatesWhenTheMessageDoesNotFit() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var input = new OpenZLStructuredProtoInputs();
+        input.writeBytesField(2, OpenZLStructuredProtoInputs.fieldTag(
+                OpenZLStructuredProtoInputs.rootPathHash(), 2), ByteString.copyFrom(PAYLOAD));
+        input.writeStop();
+
+        byte[] frame = OpenZLStructuredProtobuf.compress(input, null, batch);
+        byte[] padded = Arrays.copyOf(frame, frame.length + 37);
+        Arrays.fill(padded, frame.length, padded.length, (byte) 0xff);
+        byte[] expected = OpenZLStructuredProtobuf.decompress(frame, batch);
+        var workspace = new OpenZLStructuredProtobuf.DecodeWorkspace(expected.length + 1);
+        byte[] scratch = workspace.decompress(padded, frame.length, batch);
+        assertArrayEquals(expected, Arrays.copyOf(scratch, workspace.length()));
+        assertSame(scratch, workspace.decompress(frame, frame.length, batch));
+
+        byte[] large = OpenZLStructuredProtobuf.compress(sample(false), null, batch);
+        byte[] expanded = workspace.decompress(large, large.length, batch);
+        assertNotSame(scratch, expanded);
+        assertEquals(expanded.length, workspace.length());
+        assertArrayEquals(OpenZLStructuredProtobuf.decompress(large, batch), expanded);
+
+        assertThrows(IllegalStateException.class, () -> workspace.decompress(frame, frame.length - 1, batch));
+        assertSame(scratch, workspace.decompress(frame, frame.length, batch));
+        assertEquals(expected.length, workspace.length());
     }
 
     @Test

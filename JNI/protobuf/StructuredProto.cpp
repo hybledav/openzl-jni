@@ -1,13 +1,18 @@
 #include "StructuredProto.h"
+#include "CanonicalWireWriter.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <memory>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 #include <utility>
+
+#include <google/protobuf/descriptor.pb.h>
+#include <google/protobuf/wire_format_lite.h>
 
 #include "openzl/codecs/zl_ace.h"
 #include "openzl/codecs/zl_clustering.h"
@@ -351,6 +356,8 @@ struct StructuredValueCursor {
     OwnedStructuredOutput output;
     openzl::protobuf::StringReader data;
     size_t stringIndex = 0;
+    size_t wireOffset = 0;
+    size_t wireStringIndex = 0;
 
     explicit StructuredValueCursor(OwnedStructuredOutput&& value)
             : output(std::move(value))
@@ -668,6 +675,98 @@ StructuredDecodedFrame decodeStructuredFrame(const std::string& compressed)
     return frame;
 }
 
+// Keep the original cursors unchanged if the frame needs legacy reconstruction.
+struct StructuredWireFrame {
+    openzl::protobuf::StringReader fieldIds;
+    openzl::protobuf::StringReader fieldTypes;
+    openzl::protobuf::StringReader fieldLengths;
+    const StructuredDecodedFrame& original;
+    size_t nextOrderedValue = 0;
+    std::unordered_map<int, StructuredValueCursor*> orderedMatches;
+
+    explicit StructuredWireFrame(const StructuredDecodedFrame& frame)
+            : fieldIds(frame.fieldIds->data), fieldTypes(frame.fieldTypes->data)
+            , fieldLengths(frame.fieldLengths->data), original(frame)
+    {
+    }
+
+    uint32_t readLength()
+    {
+        uint32_t length;
+        fieldLengths.readLE(length);
+        return length;
+    }
+
+    bool hasFields() const { return !fieldTypes.atEnd(); }
+
+    uint32_t readFieldType()
+    {
+        uint32_t type;
+        fieldTypes.readLE(type);
+        return type;
+    }
+
+    uint32_t readFieldId()
+    {
+        uint32_t id;
+        fieldIds.readLE(id);
+        return id;
+    }
+
+    uint32_t childPath(uint32_t path, uint32_t id) const { return structuredExtendPathHash(path, id); }
+
+    void expectChildren(uint32_t) const {}
+
+    void expectChild() const
+    {
+        if (fieldTypes.atEnd()) reject("Structured protobuf nested message is truncated");
+    }
+
+    [[noreturn]] void reject(const char* message) const { throw std::runtime_error(message); }
+
+    std::string_view readBytes(StructuredValueCursor& cursor, size_t count) const
+    {
+        const auto& bytes = cursor.output.bytes;
+        if (count > bytes.size() - cursor.wireOffset) {
+            reject("Structured protobuf value stream is truncated");
+        }
+        if (count == 0) return {};
+        std::string_view view(bytes.data() + cursor.wireOffset, count);
+        cursor.wireOffset += count;
+        return view;
+    }
+
+    std::string_view readString(StructuredValueCursor& cursor, uint32_t length) const
+    {
+        const auto& lengths = cursor.output.stringLengths;
+        if (cursor.output.type != openzl::Type::String || cursor.wireStringIndex >= lengths.size()
+            || lengths[cursor.wireStringIndex++] != length) {
+            reject("Structured field stream length mismatch");
+        }
+        return readBytes(cursor, length);
+    }
+
+    StructuredValueCursor& value(const jni::wire::Field& field, uint32_t path)
+    {
+        const auto tag = structuredFieldTag(path, static_cast<uint32_t>(field.number()));
+        auto tagged = original.values.find(tag);
+        if (tagged != original.values.end()) {
+            return *tagged->second;
+        }
+        auto guessed = orderedMatches.find(tag);
+        if (guessed != orderedMatches.end()) {
+            return *guessed->second;
+        }
+        if (nextOrderedValue == original.orderedValues.size()) {
+            throw std::runtime_error("Missing structured field stream for tag " + std::to_string(tag));
+        }
+        auto* cursor = original.orderedValues[nextOrderedValue++].get();
+        orderedMatches.emplace(tag, cursor);
+        return *cursor;
+    }
+};
+
+
 } // namespace
 
 std::vector<openzl::Input> makeStructuredProtoInputs(const StructuredProtoBuffers& buffers)
@@ -764,14 +863,30 @@ std::string decompressStructuredProto(
         const std::string& compressed,
         google::protobuf::Message& message)
 {
+    std::string proto;
+    decompressStructuredProtoTo(compressed, message, proto);
+    return proto;
+}
+
+void decompressStructuredProtoTo(
+        const std::string& compressed,
+        google::protobuf::Message& message,
+        std::string& proto)
+{
     auto frame = decodeStructuredFrame(compressed);
+    const auto* descriptor = message.GetDescriptor();
+    if (jni::wire::supportsCanonicalEmission(*descriptor)) {
+        proto.clear();
+        StructuredWireFrame projection(frame);
+        if (jni::wire::writeMessage(*descriptor, projection, kStructuredRootPathHash, proto)) {
+            return;
+        }
+    }
     message.Clear();
     readStructuredMessage(message, frame, kStructuredRootPathHash);
-    std::string proto;
     if (!message.SerializeToString(&proto)) {
         throw std::runtime_error("Failed to serialize structured protobuf message");
     }
-    return proto;
 }
 
 std::vector<std::string> trainStructuredProto(
