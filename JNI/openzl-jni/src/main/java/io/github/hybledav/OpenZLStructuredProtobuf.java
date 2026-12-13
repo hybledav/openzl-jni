@@ -80,6 +80,39 @@ public final class OpenZLStructuredProtobuf {
         return proto;
     }
 
+    /**
+     * Reusable, thread-confined workspace for decoding serialized protobuf.
+     * Each call can overwrite the bytes returned by the previous call.
+     */
+    public static final class DecodeWorkspace {
+        private final byte[] scratch;
+        private final int[] length = new int[1];
+
+        public DecodeWorkspace(int capacity) {
+            scratch = new byte[capacity];
+        }
+
+        /** Decodes into scratch, allocating an exact-length array when the message exceeds it. */
+        public byte[] decompress(byte[] payload, int payloadLength, Descriptors.Descriptor descriptor) {
+            java.util.Objects.requireNonNull(payload, "payload");
+            java.util.Objects.requireNonNull(descriptor, "descriptor");
+            if (payloadLength < 0 || payloadLength > payload.length) {
+                throw new IllegalArgumentException("Invalid protobuf frame length");
+            }
+            OpenZLNative.load();
+            byte[] result = decompressStructuredToArrayNative(payload, payloadLength, descriptor.getFullName(), scratch, length);
+            if (result == null) {
+                throw new IllegalStateException("Native structured protobuf decompression failed");
+            }
+            return result;
+        }
+
+        /** Returns the number of valid bytes in the last successful result. */
+        public int length() {
+            return length[0];
+        }
+    }
+
     public static byte[][] train(byte[][] samples, TrainOptions options, Descriptors.Descriptor descriptor) {
         if (samples == null) {
             throw new NullPointerException("samples");
@@ -129,6 +162,8 @@ public final class OpenZLStructuredProtobuf {
                                                            ByteBuffer output,
                                                            int outputPosition,
                                                            int outputLength);
+    private static native byte[] decompressStructuredToArrayNative(
+            byte[] payload, int payloadLength, String typeName, byte[] output, int[] length);
     private static native byte[] decompressStructuredNative(byte[] payload, String typeName);
     private static native byte[][] trainStructuredNative(byte[][] samples, int maxTimeSecs, int threads, int numSamples, boolean paretoFrontier, String typeName);
     private static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String typeName);
