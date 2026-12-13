@@ -72,6 +72,8 @@ struct FieldStreams {
 
     uint32_t childPath(uint32_t path, uint32_t) const { return path; }
     void expectChild() const {}
+    // Older generic frames can end when the field ID stream is exhausted.
+    void finishMessage(bool) const {}
 
     void expectChildren(uint32_t count)
     {

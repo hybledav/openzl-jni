@@ -197,6 +197,10 @@ std::string copyArray(JNIEnv* env, jbyteArray array)
 
 jbyteArray makeByteArray(JNIEnv* env, const std::string& data)
 {
+    if (data.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        throwIllegalState(env, "Result exceeds Java array limit");
+        return nullptr;
+    }
     jbyteArray out = env->NewByteArray(static_cast<jsize>(data.size()));
     if (out == nullptr) {
         throwNew(env, JniRefs().outOfMemoryError, "Unable to allocate result array");

@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -25,10 +26,13 @@ using Descriptor = google::protobuf::Descriptor;
 using Field = google::protobuf::FieldDescriptor;
 using Format = google::protobuf::internal::WireFormatLite;
 
+constexpr int kMaxCanonicalDepth = 64;
+constexpr size_t kDelimitedPrefix = 5;
+constexpr size_t kMaxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max());
+
 inline bool inspectCanonicalEligibility(const Descriptor& descriptor)
 {
     constexpr int unsupported = 0;
-    constexpr int maximumDepth = 64;
     // Positive entries hold the maximum message nesting depth of a checked schema.
     std::unordered_map<const Descriptor*, int> eligibility;
     struct Check {
@@ -65,7 +69,7 @@ inline bool inspectCanonicalEligibility(const Descriptor& descriptor)
         const auto* child = field->message_type();
         auto checked = eligibility.find(child);
         if (checked == eligibility.end()) {
-            if (pending.size() >= maximumDepth) {
+            if (pending.size() >= kMaxCanonicalDepth) {
                 // This root is too deep. Descendants can still be valid as separate roots.
                 eligibility.emplace(&descriptor, unsupported);
                 return false;
@@ -79,7 +83,7 @@ inline bool inspectCanonicalEligibility(const Descriptor& descriptor)
             } else {
                 pending.push_back({child});
             }
-        } else if (checked->second <= unsupported || checked->second >= maximumDepth) {
+        } else if (checked->second <= unsupported || checked->second >= kMaxCanonicalDepth) {
             eligibility.emplace(message, unsupported);
             pending.pop_back();
         } else {
@@ -108,28 +112,45 @@ inline bool supportsCanonicalEmission(const Descriptor& descriptor)
     return recent.supported;
 }
 
+inline void checkWireGrowth(const std::string& output, size_t additionalBytes)
+{
+    // An in-progress message can temporarily hold one untrimmed prefix per level.
+    constexpr size_t limit = kMaxWireBytes + kDelimitedPrefix * kMaxCanonicalDepth;
+    if (output.size() > limit || additionalBytes > limit - output.size()) {
+        throw std::length_error("Decoded protobuf exceeds the wire size limit");
+    }
+}
+
+inline void appendWireBytes(std::string& output, std::string_view bytes)
+{
+    checkWireGrowth(output, bytes.size());
+    if (!bytes.empty()) {
+        output.append(bytes.data(), bytes.size());
+    }
+}
+
 inline void appendVarint(std::string& output, uint64_t value)
 {
     uint8_t bytes[10];
     auto* end = google::protobuf::io::CodedOutputStream::WriteVarint64ToArray(value, bytes);
-    output.append(reinterpret_cast<const char*>(bytes), static_cast<size_t>(end - bytes));
+    appendWireBytes(output, {reinterpret_cast<const char*>(bytes), static_cast<size_t>(end - bytes)});
 }
 
 template <typename Reader, typename Write>
 bool appendDelimited(Reader& reader, std::string& output, Write&& payload)
 {
-    constexpr size_t reserved = 5;
     const size_t start = output.size();
-    const size_t body = start + reserved;
+    checkWireGrowth(output, kDelimitedPrefix);
+    const size_t body = start + kDelimitedPrefix;
     output.resize(body);
     if (!payload()) {
         return false;
     }
     const size_t bytes = output.size() - body;
-    if (bytes > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    if (bytes > kMaxWireBytes) {
         reader.reject("Structured protobuf field exceeds the wire size limit");
     }
-    uint8_t prefix[reserved];
+    uint8_t prefix[kDelimitedPrefix];
     auto* end = google::protobuf::io::CodedOutputStream::WriteVarint32ToArray(static_cast<uint32_t>(bytes), prefix);
     const auto length = static_cast<size_t>(end - prefix);
     std::memmove(output.data() + start + length, output.data() + body, bytes);
@@ -184,21 +205,20 @@ void appendValue(Reader& reader, const Field& field, Cursor& cursor, std::string
             appendVarint(output, Format::ZigZagEncode64(readNumber<int64_t>(reader, cursor)));
             return;
         case Field::TYPE_BOOL:
+            checkWireGrowth(output, 1);
             output.push_back(reader.readBytes(cursor, 1)[0] != 0 ? 1 : 0);
             return;
         case Field::TYPE_BYTES:
         case Field::TYPE_STRING: {
             const auto body = reader.readString(cursor, reader.readLength());
             if (field.type() == Field::TYPE_STRING && field.requires_utf8_validation() && !body.empty()) {
-                if (body.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                if (body.size() > kMaxWireBytes) {
                     reader.reject("Structured protobuf string exceeds the wire size limit");
                 }
                 Format::VerifyUtf8String(body.data(), static_cast<int>(body.size()), Format::SERIALIZE, field.full_name());
             }
             appendVarint(output, body.size());
-            if (!body.empty()) {
-                output.append(body.data(), body.size());
-            }
+            appendWireBytes(output, body);
             return;
         }
         default:
@@ -211,10 +231,12 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
 {
     uint32_t prior = 0;
     uint64_t oneofs = 0;
+    bool terminated = false;
     const bool mapEntry = descriptor.options().map_entry();
     while (reader.hasFields()) {
         const auto cppType = reader.readFieldType();
         if (cppType == kStop) {
+            terminated = true;
             break;
         }
         const auto id = reader.readFieldId();
@@ -263,12 +285,12 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             }
             appendVarint(output, (id << 3) | Format::WIRETYPE_LENGTH_DELIMITED);
             if (width != 0) {
-                if (count > static_cast<size_t>(std::numeric_limits<int>::max()) / width) {
+                if (count > kMaxWireBytes / width) {
                     reader.reject("Structured protobuf packed field exceeds the wire size limit");
                 }
                 const auto block = reader.readBytes(cursor, count * width);
                 appendVarint(output, block.size());
-                output.append(block.data(), block.size());
+                appendWireBytes(output, block);
             } else {
                 appendDelimited(reader, output, [&] {
                     for (uint32_t i = 0; i < count; ++i) {
@@ -287,7 +309,7 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             const auto valueStart = output.size();
             if (width != 0) {
                 const auto bytes = reader.readBytes(cursor, width);
-                output.append(bytes.data(), bytes.size());
+                appendWireBytes(output, bytes);
             } else {
                 appendValue(reader, *field, cursor, output);
             }
@@ -300,6 +322,7 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             }
         }
     }
+    reader.finishMessage(terminated);
     return !mapEntry || prior == 2;
 }
 
