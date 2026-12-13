@@ -1554,9 +1554,16 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         auto& message = reusableMessage(typeName);
         constexpr size_t maxRetainedBytes = 32 * 1024;
         thread_local std::string proto;
-        openzl::protobuf::decompressStructuredProtoTo(compressed, message, proto);
+        try {
+            openzl::protobuf::decompressStructuredProtoTo(compressed, message, proto);
+        } catch (...) {
+            if (proto.capacity() > maxRetainedBytes) {
+                std::string{}.swap(proto);
+            }
+            throw;
+        }
 
-        // A temporary owns large storage so that even an exception releases it.
+        // Move large storage out of the thread-local workspace before copying to Java.
         std::string temporary;
         if (proto.capacity() > maxRetainedBytes) {
             temporary.swap(proto);
