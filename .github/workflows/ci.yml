@@ -138,6 +138,9 @@ jobs:
       - name: Configure CMake
         shell: bash
         run: |
+          # Keep Release optimization while generating source-level symbols for CI artifacts.
+          export CFLAGS="${CFLAGS:+${CFLAGS} }-g"
+          export CXXFLAGS="${CXXFLAGS:+${CXXFLAGS} }-g"
           if [ "${{ runner.os }}" = "Windows" ]; then
             cmake -S . -B cmake_build -G "MinGW Makefiles" \
               -DCMAKE_BUILD_TYPE=Release
