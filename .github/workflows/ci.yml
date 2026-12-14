@@ -2,10 +2,15 @@ name: CI
 
 on:
   push:
-    branches: [ main, dev ]
+    branches: [ main, dev, 'release/openzl-jni-*' ]
   pull_request:
   workflow_dispatch:
     inputs:
+      stage_release:
+        description: 'Sign and stage the stripped packages in Maven Central'
+        required: false
+        default: false
+        type: boolean
       replace_deployment:
         description: 'Optional validated deployment of this Maven version to replace'
         required: false
@@ -22,6 +27,8 @@ jobs:
 
       - name: Read and validate the release version
         id: resolve
+        env:
+          STAGE_RELEASE: ${{ inputs.stage_release }}
         run: |
           python3 - <<'PYTHON'
           import os
@@ -36,7 +43,11 @@ jobs:
           if not match:
               raise SystemExit(f"Expected MAJOR.MINOR.PATCH-N in cmake/release-version.txt, got {version!r}")
 
-          if os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch":
+          branch = os.environ.get("GITHUB_REF_NAME", "")
+          if branch.startswith("release/openzl-jni-") and branch != f"release/openzl-jni-{version}":
+              raise SystemExit(f"{branch} does not match the Maven version {version}")
+
+          if os.environ["STAGE_RELEASE"] == "true":
               upstream, release = match.groups()
               metadata_url = (
                   "https://repo.maven.apache.org/maven2/"
@@ -235,18 +246,65 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-      - name: Upload build artifacts
+      - name: Collect debug build metadata
+        shell: bash
+        env:
+          CLASSIFIER: ${{ matrix.classifier }}
+        run: |
+          cp JNI/openzl-jni/.flattened-pom.xml "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.pom"
+          python3 scripts/write_ci_artifact_manifest.py
+
+      - name: Upload debug build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: openzl-jni-${{ matrix.classifier }}
-          retention-days: 7
+          retention-days: ${{ startsWith(github.ref, 'refs/heads/release/openzl-jni-') && 30 || 7 }}
+          if-no-files-found: error
           path: |
             JNI/openzl-jni/target/*${{ matrix.classifier }}*.jar
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}.jar
+            JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}.pom
+            JNI/openzl-jni/target/jni-ci.json
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}-sources.jar
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}-javadoc.jar
             JNI/openzl-jni/target/surefire-reports/*.xml
             JNI/openzl-jni/src/main/resources/lib/${{ matrix.classifier }}/**
+
+      - name: Prepare and test stripped Maven Central resources
+        shell: bash
+        env:
+          CLASSIFIER: ${{ matrix.classifier }}
+          LIBRARY: ${{ matrix.lib-name }}
+        run: |
+          set -euo pipefail
+          central="${RUNNER_TEMP}/central-native"
+          native="lib/${CLASSIFIER}/${LIBRARY}"
+          mkdir -p "${central}/lib"
+          cp -R "JNI/openzl-jni/src/main/resources/lib/${CLASSIFIER}" "${central}/lib/"
+          library="${central}/${native}"
+          if [ "${RUNNER_OS}" = "macOS" ]; then
+            xcrun strip -S "${library}"
+            codesign --force --sign - "${library}"
+            codesign --verify "${library}"
+          else
+            strip_tool=$(sed -n 's/^CMAKE_STRIP:FILEPATH=//p' cmake_build/CMakeCache.txt)
+            "${strip_tool:?CMake did not select a strip tool}" --strip-debug "${library}"
+          fi
+          base="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}"
+          test_jar="${RUNNER_TEMP}/stripped-${CLASSIFIER}.jar"
+          cp "${base}-${CLASSIFIER}.jar" "${test_jar}"
+          jar --update --file "${test_jar}" -C "${central}" "${native}"
+          python3 scripts/validate_native.py --base-jar "${base}.jar" \
+            --native-jar "${test_jar}" --count 200 --output "${RUNNER_TEMP}/openzl-stripped-validation"
+
+      - name: Upload stripped Maven Central resources
+        if: github.event_name == 'workflow_dispatch' && inputs.stage_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: openzl-jni-central-${{ matrix.classifier }}
+          path: ${{ runner.temp }}/central-native/lib/${{ matrix.classifier }}/
+          if-no-files-found: error
+          retention-days: 7
 
   coverage:
     name: Coverage
@@ -341,7 +399,7 @@ jobs:
       - version
       - build
       - coverage
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && inputs.stage_release
     runs-on: ubuntu-22.04
     env:
       ARTIFACT_VERSION: ${{ needs.version.outputs.artifact_version }}
@@ -391,7 +449,7 @@ jobs:
       - name: Download classifier artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: openzl-jni-*
+          pattern: openzl-jni-central-*
           path: release-artifacts
           merge-multiple: false
 
@@ -414,10 +472,9 @@ jobs:
           for classifier in "${classifiers[@]}"; do
             dest="JNI/openzl-jni/src/main/resources/lib/${classifier}"
             mkdir -p "${dest}"
-            src_dir=$(find "release-artifacts/openzl-jni-${classifier}" -maxdepth 10 -type d -path "*/src/main/resources/lib/${classifier}" | head -n 1 || true)
-            if [ -z "${src_dir}" ] || [ ! -d "${src_dir}" ]; then
-              echo "Expected resources for ${classifier} not found under release-artifacts/openzl-jni-${classifier}"
-              find "release-artifacts/openzl-jni-${classifier}" -maxdepth 10 -type d || true
+            src_dir="release-artifacts/openzl-jni-central-${classifier}"
+            if [ ! -d "${src_dir}" ]; then
+              echo "Missing stripped Maven Central resources for ${classifier}"
               exit 1
             fi
             cp -R "${src_dir}/." "${dest}/"
