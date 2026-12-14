@@ -72,6 +72,11 @@ std::string decompressStructuredProto(
         const std::string& compressed,
         google::protobuf::Message& message);
 
+void decompressStructuredProtoTo(
+        const std::string& compressed,
+        google::protobuf::Message& message,
+        std::string& proto);
+
 struct StructuredProtoTrainingOptions {
     int maxTimeSecs = 0;
     int threads = 0;
