@@ -7,6 +7,13 @@
 
 > Meta’s OpenZL compression engine for the JVM — zero-copy JNI bindings, pooled buffers.
 
+## New in 0.3.0-4
+
+Structured Protobuf decoding writes canonical protobuf directly from native
+streams for supported schemas. `OpenZLStructuredProtobuf.DecodeWorkspace`
+reuses decode buffers across calls. The decoder also reads legacy structured
+frames that omit the root terminator. This revision uses upstream OpenZL 0.3.0.
+
 ## New in 0.3.0-2
 
 This wrapper revision adds optional codec-output caching, a Java
@@ -79,18 +86,18 @@ java --enable-native-access=ALL-UNNAMED -cp "your-application-classpath" your.Ma
      <dependency>
          <groupId>io.github.hybledav</groupId>
          <artifactId>openzl-jni</artifactId>
-         <version>VERSION</version>
+         <version>0.3.0-4</version>
      </dependency>
 
      <dependency>
          <groupId>io.github.hybledav</groupId>
          <artifactId>openzl-jni</artifactId>
-         <version>VERSION</version>
+         <version>0.3.0-4</version>
          <classifier>linux_amd64</classifier>
      </dependency>
      ```
 
-     Replace `VERSION` with the release shown on [Maven Central](https://central.sonatype.com/artifact/io.github.hybledav/openzl-jni).
+     Use the same version for both artifacts. See [Maven Central](https://central.sonatype.com/artifact/io.github.hybledav/openzl-jni) for available versions.
 
      Swap `linux_amd64` for the classifier that matches your target:
 
