@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.0-4 (pending publication)
+## 0.3.0-4
 
 - Decode supported structured Protobuf frames directly to Protobuf wire bytes in
   the native codec. Frames that require the Java decoder still decode through
