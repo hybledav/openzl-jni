@@ -29,6 +29,7 @@
 #include "tools/protobuf/ProtoGraph.h"
 #include "tools/protobuf/ProtoSerializer.h"
 #include "protobuf/StructuredProto.h"
+#include "protobuf/GenericWireDecode.h"
 #include "tools/training/train.h"
 #include "tools/training/train_params.h"
 #include "openzl/codecs/zl_zstd.h"
@@ -196,6 +197,10 @@ std::string copyArray(JNIEnv* env, jbyteArray array)
 
 jbyteArray makeByteArray(JNIEnv* env, const std::string& data)
 {
+    if (data.size() > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        throwIllegalState(env, "Result exceeds Java array limit");
+        return nullptr;
+    }
     jbyteArray out = env->NewByteArray(static_cast<jsize>(data.size()));
     if (out == nullptr) {
         throwNew(env, JniRefs().outOfMemoryError, "Unable to allocate result array");
@@ -1116,9 +1121,17 @@ jbyteArray convertPayload(JNIEnv* env,
             serializerPtr = &serializerEntry->serializer;
         }
 
+        google::protobuf::Message& message = reusableMessage(typeName);
+        if (inProto == Protocol::Zl && outProto == Protocol::Proto && compressorBytes == nullptr) {
+            std::string wire;
+            const auto compressed = std::string_view(static_cast<const char*>(payloadPtr), payloadLength);
+            const bool canonical = openzl::protobuf::jni::tryWriteCanonicalProtobuf(compressed, *message.GetDescriptor(), wire);
+            if (canonical) {
+                return makeByteArray(env, wire);
+            }
+        }
         openzl::protobuf::ProtoDeserializer& deserializer =
                 deserializerForType(typeName);
-        google::protobuf::Message& message = reusableMessage(typeName);
         if (inProto == Protocol::Proto) {
             if (payloadLength > 0
                     && !message.ParseFromArray(payloadPtr, static_cast<int>(payloadLength))) {
@@ -1517,6 +1530,69 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 
     return decompressStructuredPayload(env, payload, typeName);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredToArrayNative(
+        JNIEnv* env,
+        jclass,
+        jbyteArray payload,
+        jint payloadLength,
+        jstring messageType,
+        jbyteArray output,
+        jintArray length)
+{
+    const auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
+    if (!DescriptorRegistry::instance().hasType(typeName)) {
+        throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
+        return nullptr;
+    }
+    try {
+        std::string compressed(static_cast<size_t>(payloadLength), '\0');
+        env->GetByteArrayRegion(payload, 0, payloadLength, reinterpret_cast<jbyte*>(compressed.data()));
+        if (env->ExceptionCheck()) {
+            return nullptr;
+        }
+        auto& message = reusableMessage(typeName);
+        constexpr size_t maxRetainedBytes = 32 * 1024;
+        thread_local std::string proto;
+        try {
+            openzl::protobuf::decompressStructuredProtoTo(compressed, message, proto);
+        } catch (...) {
+            if (proto.capacity() > maxRetainedBytes) {
+                std::string{}.swap(proto);
+            }
+            throw;
+        }
+
+        // Move large storage out of the thread-local workspace before copying to Java.
+        std::string temporary;
+        if (proto.capacity() > maxRetainedBytes) {
+            temporary.swap(proto);
+        }
+        const auto& result = temporary.empty() ? proto : temporary;
+        if (result.size() > static_cast<size_t>(std::numeric_limits<jint>::max())) {
+            throwIllegalState(env, "Decoded protobuf exceeds Java array limit");
+            return nullptr;
+        }
+        jint size = static_cast<jint>(result.size());
+        jbyteArray bytes = output;
+        if (size > env->GetArrayLength(output)) {
+            bytes = makeByteArray(env, result);
+        } else if (size > 0) {
+            env->SetByteArrayRegion(output, 0, size, reinterpret_cast<const jbyte*>(result.data()));
+        }
+        if (env->ExceptionCheck()) {
+            return nullptr;
+        }
+        env->SetIntArrayRegion(length, 0, 1, &size);
+        return bytes;
+    } catch (const std::exception& ex) {
+        throwIllegalState(env, ex.what());
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredNative(
