@@ -257,6 +257,21 @@ jobs:
           cp JNI/openzl-jni/.flattened-pom.xml "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.pom"
           python3 scripts/write_ci_artifact_manifest.py
 
+      - name: Collect macOS source-level symbols
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          LIBRARY: ${{ matrix.lib-name }}
+        run: |
+          set -euo pipefail
+          native="cmake_build/cli/${LIBRARY}"
+          symbols="JNI/openzl-jni/target/${LIBRARY}.dSYM"
+          xcrun dsymutil "${native}" -o "${symbols}"
+          test -s "${symbols}/Contents/Resources/DWARF/${LIBRARY}"
+          native_uuid=$(xcrun dwarfdump --uuid "${native}" | awk '{print $2}')
+          symbols_uuid=$(xcrun dwarfdump --uuid "${symbols}" | awk '{print $2}')
+          test -n "${native_uuid}" && test "${native_uuid}" = "${symbols_uuid}"
+
       - name: Upload debug build artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -268,6 +283,7 @@ jobs:
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}.jar
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}.pom
             JNI/openzl-jni/target/jni-ci.json
+            JNI/openzl-jni/target/*.dSYM/**
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}-sources.jar
             JNI/openzl-jni/target/openzl-jni-${{ env.ARTIFACT_VERSION }}-javadoc.jar
             JNI/openzl-jni/target/surefire-reports/*.xml
@@ -290,7 +306,7 @@ jobs:
             codesign --force --sign - "${library}"
             codesign --verify "${library}"
           else
-            strip_tool=$(sed -n 's/^CMAKE_STRIP:FILEPATH=//p' cmake_build/CMakeCache.txt)
+            strip_tool=$(sed -n 's/^CMAKE_STRIP:FILEPATH=//p' cmake_build/CMakeCache.txt | tr -d '\r')
             "${strip_tool:?CMake did not select a strip tool}" --strip-debug "${library}"
           fi
           base="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}"
