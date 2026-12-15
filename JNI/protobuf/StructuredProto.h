@@ -9,6 +9,7 @@
 
 #include "openzl/cpp/CCtx.hpp"
 #include "openzl/cpp/Compressor.hpp"
+#include "openzl/cpp/Output.hpp"
 
 namespace openzl::protobuf {
 
@@ -61,6 +62,11 @@ std::string decompressStructuredProto(
 
 void decompressStructuredProtoTo(
         const std::string& compressed,
+        google::protobuf::Message& message,
+        std::string& proto);
+
+void reconstructStructuredProtoTo(
+        const std::vector<openzl::Output>& outputs,
         google::protobuf::Message& message,
         std::string& proto);
 
