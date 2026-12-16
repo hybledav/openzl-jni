@@ -1,17 +1,5 @@
 # Changelog
 
-## 0.3.0-4
-
-- Decode supported structured Protobuf frames directly to Protobuf wire bytes in
-  the native codec. Frames that require the Java decoder still decode through
-  the existing path.
-- Reuse structured field streams and decode buffers. Callers on the same thread
-  can reuse an `OpenZLStructuredProtobuf.DecodeWorkspace`.
-- Check structured stream lengths and nesting during native decode. Continue to
-  accept legacy frames that omit the root terminator.
-
-See the [release pull request](https://github.com/hybledav/openzl-jni/pull/9).
-
 ## 0.3.0-3
 
 - Added the library-owned structured Protobuf codec, including descriptor
