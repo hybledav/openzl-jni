@@ -22,6 +22,81 @@ class TestStructuredProtoDecode {
     private static final String LABEL = "líneas 🌍";
     private static final byte[] PAYLOAD = {0, (byte) 0xff, (byte) 0x80};
     private static final double NAN = Double.longBitsToDouble(0x7ff8000000000034L);
+    private static final long WORKING_LIMIT = 1024 * 1024;
+
+    @Test
+    void enforcesStreamAndProtobufLimitsForValidFrames() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        byte[] expected = DynamicMessage.newBuilder(batch)
+                .setField(batch.findFieldByNumber(2), ByteString.copyFromUtf8("record payload ".repeat(80)))
+                .build().toByteArray();
+        byte[] legacy = OpenZLProtobuf.convert(expected, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, batch);
+        assertArrayEquals(expected, OpenZLProtobuf.decompress(legacy, batch, expected.length, WORKING_LIMIT));
+        assertThrows(IllegalStateException.class, () ->
+                OpenZLProtobuf.decompress(legacy, batch, expected.length - 1, WORKING_LIMIT));
+
+        for (boolean reordered : new boolean[] {false, true}) {
+            byte[] frame = OpenZLStructuredProtobuf.compress(sample(reordered), null, batch);
+            byte[] decoded = OpenZLStructuredProtobuf.decompress(frame, batch);
+            assertArrayEquals(decoded, OpenZLStructuredProtobuf.decompress(frame, batch, decoded.length, WORKING_LIMIT));
+            assertThrows(IllegalStateException.class, () ->
+                    OpenZLStructuredProtobuf.decompress(frame, batch, decoded.length - 1, WORKING_LIMIT));
+
+            var workspace = new OpenZLDecodedStreams.Workspace(4096);
+            int packedBytes = OpenZLDecodedStreams.visit(frame, workspace,
+                    OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                        assertArrayEquals(decoded,
+                                OpenZLStructuredProtobuf.reconstruct(opened, batch, decoded.length, WORKING_LIMIT));
+                        assertThrows(IllegalStateException.class, () ->
+                                OpenZLStructuredProtobuf.reconstruct(opened, batch, decoded.length - 1, WORKING_LIMIT));
+                        return opened.packedSize();
+                    });
+            assertTrue(packedBytes > 0);
+            OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes);
+            assertThrows(IllegalStateException.class, () -> OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes - 1L));
+        }
+    }
+
+    @Test
+    void normalizesOverwrittenValuesWithinTheReconstructionBudget() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var inputs = new OpenZLStructuredProtoInputs();
+        int tag = OpenZLStructuredProtoInputs.fieldTag(OpenZLStructuredProtoInputs.rootPathHash(), 2);
+        inputs.writeBytesField(2, tag, ByteString.copyFromUtf8("original".repeat(150)));
+        var updated = ByteString.copyFromUtf8("updated");
+        inputs.writeBytesField(2, tag, updated);
+        inputs.writeStop();
+
+        byte[] frame = OpenZLStructuredProtobuf.compress(inputs, null, batch);
+        byte[] expected = DynamicMessage.newBuilder(batch).setField(batch.findFieldByNumber(2), updated)
+                .build().toByteArray();
+        assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch, 64, WORKING_LIMIT));
+        OpenZLDecodedStreams.visit(frame, new OpenZLDecodedStreams.Workspace(4096),
+                OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                    var rejected = assertThrows(IllegalStateException.class, () ->
+                            OpenZLStructuredProtobuf.reconstruct(opened, batch, 64, opened.packedSize()));
+                    assertTrue(rejected.getMessage().contains("reconstruction budget"), rejected::getMessage);
+                    assertArrayEquals(expected, OpenZLStructuredProtobuf.reconstruct(opened, batch, 64, WORKING_LIMIT));
+                    return null;
+                });
+    }
+
+    @Test
+    void boundsLegacyReflectionIndependentlyOfDecodedStreams() throws Exception {
+        var descriptor = testSchema().findMessageTypeByName("RequiredRecord");
+        byte[] expected = DynamicMessage.newBuilder(descriptor)
+                .setField(descriptor.findFieldByNumber(1), ByteString.copyFromUtf8("record".repeat(200)))
+                .build().toByteArray();
+        byte[] frame = OpenZLProtobuf.convert(expected, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL,
+                descriptor);
+        OpenZLDecodedStreams.checkOutputLimit(frame, 2048);
+        var rejected = assertThrows(IllegalStateException.class, () ->
+                OpenZLProtobuf.decompress(frame, descriptor, expected.length, 2048));
+        assertTrue(rejected.getMessage().contains("reconstruction budget"), rejected::getMessage);
+        assertArrayEquals(expected, OpenZLProtobuf.decompress(frame, descriptor, expected.length, WORKING_LIMIT));
+    }
 
     @Test
     void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
@@ -201,6 +276,9 @@ class TestStructuredProtoDecode {
                         .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
                                 .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
                         .addField(field("payload", 2, Type.TYPE_BYTES)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("RequiredRecord")
+                        .addField(field("payload", 1, Type.TYPE_BYTES)
+                                .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REQUIRED)))
                 .build();
         return Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[0]);
     }

@@ -1047,7 +1047,9 @@ jbyteArray compressStructuredPayload(
 jbyteArray decompressStructuredPayload(
         JNIEnv* env,
         jbyteArray payload,
-        const std::string& typeName)
+        const std::string& typeName,
+        size_t maxWireBytes = openzl::protobuf::jni::wire::kMaxWireBytes,
+        std::optional<size_t> maxReconstructionBytes = std::nullopt)
 {
     try {
         std::string compressed = copyArray(env, payload);
@@ -1055,7 +1057,8 @@ jbyteArray decompressStructuredPayload(
             return nullptr;
         }
         auto& message = reusableMessage(typeName);
-        return makeByteArray(env, openzl::protobuf::decompressStructuredProto(compressed, message));
+        return makeByteArray(env, openzl::protobuf::decompressStructuredProto(compressed, message, maxWireBytes,
+                maxReconstructionBytes));
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
         return nullptr;
@@ -1170,6 +1173,30 @@ jbyteArray convertPayload(JNIEnv* env,
     }
 }
 } // namespace
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_decompressBoundedNative(
+        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+{
+    auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) return nullptr;
+    if (!DescriptorRegistry::instance().hasType(typeName)) {
+        throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
+        return nullptr;
+    }
+    try {
+        const std::string compressed = copyArray(env, payload);
+        if (env->ExceptionCheck()) return nullptr;
+        const auto& prototype = reusableMessage(typeName);
+        return makeByteArray(env, openzl::protobuf::jni::decompressBoundedLegacyProtobuf(compressed, prototype,
+                static_cast<size_t>(maxWireBytes), static_cast<size_t>(maxReconstructionBytes)));
+    } catch (const std::bad_alloc&) {
+        throwNew(env, JniRefs().outOfMemoryError, "Native allocation failed");
+        return nullptr;
+    } catch (const std::exception& ex) {
+        throwIllegalState(env, ex.what());
+        return nullptr;
+    }
+}
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_clearDictionaryCacheNative(
         JNIEnv*, jclass)
@@ -1533,11 +1560,22 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     return decompressStructuredPayload(env, payload, typeName);
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructStructuredNative(
-        JNIEnv* env,
-        jclass,
-        jlong address,
-        jstring messageType)
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressBoundedNative(
+        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+{
+    auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) return nullptr;
+    if (!DescriptorRegistry::instance().hasType(typeName)) {
+        throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
+        return nullptr;
+    }
+    return decompressStructuredPayload(env, payload, typeName, static_cast<size_t>(maxWireBytes),
+            static_cast<size_t>(maxReconstructionBytes));
+}
+
+namespace {
+jbyteArray reconstructStructuredPayload(JNIEnv* env, jlong address, jstring messageType, size_t maxWireBytes,
+        std::optional<size_t> maxReconstructionBytes = std::nullopt)
 {
     auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) return nullptr;
@@ -1549,12 +1587,27 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         const auto* frame = reinterpret_cast<const openzl::jni::TypedFrame*>(address);
         auto& message = reusableMessage(typeName);
         std::string proto;
-        openzl::protobuf::reconstructStructuredProtoTo(frame->outputs, message, proto);
+        openzl::protobuf::reconstructStructuredProtoTo(frame->outputs, message, proto, maxWireBytes,
+                maxReconstructionBytes);
         return makeByteArray(env, proto);
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+}
+} // namespace
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructStructuredNative(
+        JNIEnv* env, jclass, jlong address, jstring messageType)
+{
+    return reconstructStructuredPayload(env, address, messageType, openzl::protobuf::jni::wire::kMaxWireBytes);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructBoundedNative(
+        JNIEnv* env, jclass, jlong address, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+{
+    return reconstructStructuredPayload(env, address, messageType, static_cast<size_t>(maxWireBytes),
+            static_cast<size_t>(maxReconstructionBytes));
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredToArrayNative(

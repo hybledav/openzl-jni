@@ -9,6 +9,7 @@
 #include "openzl/codecs/zl_lz.h"
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -202,6 +203,29 @@ namespace {
 constexpr size_t kStreamMetadataWords = 7;
 constexpr size_t kStreamMetadataBytes = kStreamMetadataWords * sizeof(uint32_t);
 
+bool packedOutputsFit(const ZL_FrameInfo* info, size_t count, uint64_t capacity)
+{
+    if (capacity < sizeof(uint32_t)) return false;
+    uint64_t remaining = capacity - sizeof(uint32_t);
+    if (count > remaining / kStreamMetadataBytes) return false;
+    remaining -= count * static_cast<uint64_t>(kStreamMetadataBytes);
+    for (size_t i = 0; i < count; ++i) {
+        const auto output = javaSize(i);
+        const auto size = openzl::unwrap(ZL_FrameInfo_getDecompressedSize(info, output));
+        if (size > remaining) return false;
+        remaining -= size;
+        if (openzl::Type(openzl::unwrap(ZL_FrameInfo_getOutputType(info, output))) == openzl::Type::String) {
+            // Older frames cannot report the number of strings before decode.
+            const auto elements = ZL_FrameInfo_getNumElts(info, output);
+            if (ZL_isError(elements)) return false;
+            const auto countElts = ZL_validResult(elements);
+            if (countElts > remaining / sizeof(uint32_t)) return false;
+            remaining -= countElts * static_cast<uint64_t>(sizeof(uint32_t));
+        }
+    }
+    return true;
+}
+
 int typedOutputKind(openzl::Type type)
 {
     switch (type) {
@@ -285,22 +309,7 @@ jint openTypedFrame(
         }
         const size_t count = openzl::unwrap(ZL_FrameInfo_getNumOutputs(info.get()));
         const auto capacity = static_cast<size_t>(env->GetArrayLength(workspace));
-        size_t predicted = sizeof(uint32_t);
-        if (capacity < predicted || count > (capacity - predicted) / kStreamMetadataBytes) return -1;
-        predicted += count * kStreamMetadataBytes;
-        for (size_t i = 0; i < count; ++i) {
-            const size_t dataSize = openzl::unwrap(ZL_FrameInfo_getDecompressedSize(info.get(), javaSize(i)));
-            if (dataSize > capacity - predicted) return -1;
-            predicted += dataSize;
-            if (openzl::Type(openzl::unwrap(ZL_FrameInfo_getOutputType(info.get(), javaSize(i)))) == openzl::Type::String) {
-                const auto elements = ZL_FrameInfo_getNumElts(info.get(), javaSize(i));
-                // Older frames cannot report the number of strings before decode.
-                if (ZL_isError(elements)) return -1;
-                const auto n = ZL_validResult(elements);
-                if (n > (capacity - predicted) / sizeof(uint32_t)) return -1;
-                predicted += n * sizeof(uint32_t);
-            }
-        }
+        if (!packedOutputsFit(info.get(), count, capacity)) return -1;
 
         if (inputSize > prefixSize && fullInput.empty()) readRest();
         if (fullInput.empty()) fullInput.assign(prefix.data(), prefixSize);
@@ -355,6 +364,20 @@ jint openTypedFrame(
 }
 
 } // namespace
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_checkOutputLimitNative(
+        JNIEnv* env, jclass, jbyteArray compressed, jlong maxOutputBytes)
+{
+    try {
+        const auto input = bytes(env, compressed);
+        const openzl::FrameInfo info(input);
+        if (!packedOutputsFit(info.get(), info.numOutputs(), static_cast<uint64_t>(maxOutputBytes))) {
+            throwIllegalState(env, "OpenZL frame is outside the verified decoded stream budget");
+        }
+    } catch (...) {
+        translate(env, "checkOutputLimit");
+    }
+}
 
 extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_openIntoNative(
         JNIEnv* env, jclass, jbyteArray compressed, jint length, jbyteArray workspace, jint metadataKey, jlongArray opened)

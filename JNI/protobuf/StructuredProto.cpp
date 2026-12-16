@@ -1,5 +1,6 @@
 #include "StructuredProto.h"
 #include "CanonicalWireWriter.h"
+#include "ReconstructionBudget.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -422,7 +423,7 @@ void requireStructuredChildren(uint32_t count, size_t remainingTypeWords)
     }
 }
 
-std::string readStringValue(StructuredValueCursor& cursor, uint32_t expectedLength)
+std::string readStringValue(StructuredValueCursor& cursor, uint32_t expectedLength, jni::ReconstructionBudget* budget)
 {
     if (!cursor.isString) {
         throw std::runtime_error("Structured field stream is not string-typed");
@@ -434,6 +435,7 @@ std::string readStringValue(StructuredValueCursor& cursor, uint32_t expectedLeng
     if (actualLength != expectedLength) {
         throw std::runtime_error("Structured field stream length mismatch");
     }
+    if (budget != nullptr) budget->chargeString(actualLength);
     std::string value;
     cursor.data.read(value, actualLength);
     return value;
@@ -443,13 +445,19 @@ template <openzl::protobuf::InputType Type>
 size_t readStructuredValue(
         typename openzl::protobuf::InputTraits<Type>::type& value,
         StructuredValueCursor& cursor,
-        StructuredDecodedFrame& frame)
+        StructuredDecodedFrame& frame,
+        jni::ReconstructionBudget* budget)
 {
     using T = typename openzl::protobuf::InputTraits<Type>::type;
     if constexpr (std::is_same_v<T, std::string>) {
         uint32_t len = readLengthControl(frame);
-        value = readStringValue(cursor, len);
+        value = readStringValue(cursor, len, budget);
         return static_cast<size_t>(len) + sizeof(uint32_t);
+    } else if constexpr (std::is_same_v<T, bool>) {
+        uint8_t byte = 0;
+        cursor.data.readLE(byte);
+        value = byte != 0;
+        return sizeof(byte);
     } else {
         cursor.data.readLE(value);
         return sizeof(T);
@@ -463,13 +471,14 @@ struct ReadStructuredField {
             openzl::protobuf::Message& message,
             const openzl::protobuf::FieldDescriptor* field,
             StructuredValueCursor& cursor,
-            StructuredDecodedFrame& frame)
+            StructuredDecodedFrame& frame,
+            jni::ReconstructionBudget* budget)
     {
         using T = typename openzl::protobuf::InputTraits<Type>::type;
         size_t total = 0;
         if (!field->is_repeated()) {
             T value{};
-            total += readStructuredValue<Type>(value, cursor, frame);
+            total += readStructuredValue<Type>(value, cursor, frame, budget);
             (ref->*openzl::protobuf::InputTraits<Type>::Set)(&message, field, std::move(value));
         } else {
             uint32_t count = readLengthControl(frame);
@@ -477,7 +486,7 @@ struct ReadStructuredField {
             auto repeated = ref->GetMutableRepeatedFieldRef<T>(&message, field);
             for (uint32_t i = 0; i < count; ++i) {
                 T value{};
-                total += readStructuredValue<Type>(value, cursor, frame);
+                total += readStructuredValue<Type>(value, cursor, frame, budget);
                 repeated.Add(std::move(value));
             }
         }
@@ -504,8 +513,13 @@ size_t readStructuredMessage(
         openzl::protobuf::Message& message,
         StructuredDecodedFrame& frame,
         uint32_t pathHash,
-        bool root = false)
+        bool root,
+        jni::ReconstructionBudget* budget,
+        int depth = 0)
 {
+    if (budget != nullptr && depth > jni::ReconstructionBudget::maxDepth) {
+        throw std::length_error("Decoded protobuf exceeds the reconstruction depth limit");
+    }
     const auto ref = message.GetReflection();
     const auto desc = message.GetDescriptor();
     size_t total = 0;
@@ -532,14 +546,14 @@ size_t readStructuredMessage(
             uint32_t childHash = structuredExtendPathHash(pathHash, fieldId);
             if (!field->is_repeated()) {
                 auto* nested = ref->MutableMessage(&message, field);
-                total += readStructuredMessage(*nested, frame, childHash);
+                total += readStructuredMessage(*nested, frame, childHash, false, budget, depth + 1);
             } else {
                 const auto count = readLengthControl(frame);
                 requireStructuredChildren(count, frame.remainingTypeWords);
                 total += sizeof(uint32_t);
                 for (uint32_t i = 0; i < count; ++i) {
                     auto* nested = ref->AddMessage(&message, field);
-                    total += readStructuredMessage(*nested, frame, childHash);
+                    total += readStructuredMessage(*nested, frame, childHash, false, budget, depth + 1);
                 }
             }
             continue;
@@ -554,7 +568,8 @@ size_t readStructuredMessage(
                 message,
                 field,
                 cursor,
-                frame);
+                frame,
+                budget);
     }
     // Older producers could omit the final STOP of the outer message.
     if (!root || !frame.fieldIds->data.atEnd() || !frame.fieldLengths->data.atEnd()) {
@@ -823,45 +838,62 @@ std::string StructuredProtoCompressor::compressSample(const std::string& sample)
 
 std::string decompressStructuredProto(
         const std::string& compressed,
-        google::protobuf::Message& message)
+        google::protobuf::Message& message,
+        size_t maxWireBytes,
+        std::optional<size_t> maxReconstructionBytes)
 {
     std::string proto;
-    decompressStructuredProtoTo(compressed, message, proto);
+    decompressStructuredProtoTo(compressed, message, proto, maxWireBytes, maxReconstructionBytes);
     return proto;
 }
 
 void decompressStructuredProtoTo(
         const std::string& compressed,
         google::protobuf::Message& message,
-        std::string& proto)
+        std::string& proto,
+        size_t maxWireBytes,
+        std::optional<size_t> maxReconstructionBytes)
 {
     // The indexed byte and string-length views are owned by this decompression context.
     DCtx dctx;
     const auto outputs = dctx.decompress(compressed);
-    reconstructStructuredProtoTo(outputs, message, proto);
+    reconstructStructuredProtoTo(outputs, message, proto, maxWireBytes, maxReconstructionBytes);
 }
 
 void reconstructStructuredProtoTo(
         const std::vector<openzl::Output>& outputs,
         google::protobuf::Message& message,
-        std::string& proto)
+        std::string& proto,
+        size_t maxWireBytes,
+        std::optional<size_t> maxReconstructionBytes)
 {
     auto frame = indexStructuredOutputs(outputs);
     const auto* descriptor = message.GetDescriptor();
     if (jni::wire::supportsCanonicalEmission(*descriptor)) {
         proto.clear();
         StructuredWireFrame projection(frame);
-        if (jni::wire::writeMessage(*descriptor, projection, kStructuredRootPathHash, proto)) {
-            if (proto.size() > jni::wire::kMaxWireBytes) {
-                throw std::runtime_error("Decoded protobuf exceeds the wire size limit");
+        try {
+            if (jni::wire::writeMessage(*descriptor, projection, kStructuredRootPathHash, proto, maxWireBytes)) {
+                return;
             }
-            return;
+        } catch (const jni::wire::ProvisionalWireOverflow&) {
+            if (!maxReconstructionBytes) throw;
         }
     }
-    message.Clear();
-    readStructuredMessage(message, frame, kStructuredRootPathHash, true);
-    if (!message.SerializeToString(&proto)) {
-        throw std::runtime_error("Failed to serialize structured protobuf message");
+    const auto serialize = [&](google::protobuf::Message& result, jni::ReconstructionBudget* budget) {
+        readStructuredMessage(result, frame, kStructuredRootPathHash, true, budget);
+        jni::wire::checkSerializedSize(result.ByteSizeLong(), maxWireBytes);
+        if (!result.SerializeToString(&proto)) {
+            throw std::runtime_error("Failed to serialize structured protobuf message");
+        }
+    };
+    if (maxReconstructionBytes) {
+        jni::ReconstructionBudget budget(*maxReconstructionBytes);
+        google::protobuf::Arena arena(budget.arenaOptions());
+        serialize(*message.New(&arena), &budget);
+    } else {
+        message.Clear();
+        serialize(message, nullptr);
     }
 }
 

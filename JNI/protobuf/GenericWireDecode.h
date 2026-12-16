@@ -23,6 +23,7 @@
 #include "tools/protobuf/Types.h"
 #include "tools/protobuf/mem.h"
 #include "CanonicalWireWriter.h"
+#include "ReconstructionBudget.h"
 
 namespace openzl::protobuf::jni {
 namespace {
@@ -54,7 +55,7 @@ public:
     {
         T value;
         std::memcpy(&value, take(sizeof(T)).data(), sizeof(T));
-        return value;
+        return utils::toLE(value);
     }
 
 private:
@@ -100,7 +101,25 @@ struct FieldStreams {
     }
 };
 
-bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& descriptor, std::string& output)
+bool openFieldStreams(const std::vector<openzl::Output>& streams, FieldStreams& readers)
+{
+    if (streams.size() != kNumInputs) return false;
+    constexpr std::array<size_t, kNumInputs> widths{4,4,4,4,8,4,8,4,8,1,4,0};
+    for (size_t i = 0; i < streams.size(); ++i) {
+        const auto& stream = streams[i];
+        const auto type = stream.type();
+        if (type != openzl::Type::Serial && (type != openzl::Type::Numeric || stream.eltWidth() != widths[i])) {
+            return false;
+        }
+        if (const auto size = stream.contentSize()) {
+            readers.readers[i].reset(std::string_view(static_cast<const char*>(stream.ptr()), size));
+        }
+    }
+    return true;
+}
+
+bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& descriptor, std::string& output,
+                               size_t maxWireBytes = wire::kMaxWireBytes)
 {
     if (!ZL_isLittleEndian() || !wire::supportsCanonicalEmission(descriptor)) {
         return false;
@@ -109,29 +128,109 @@ bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& de
     try {
         if (!decoder) decoder.emplace();
         auto streams = decoder->decompress(frame);
-        if (streams.size() != kNumInputs) return false;
         FieldStreams readers;
-        constexpr std::array<size_t, kNumInputs> widths{4,4,4,4,8,4,8,4,8,1,4,0};
-        for (size_t i = 0; i < streams.size(); ++i) {
-            const auto& stream = streams[i];
-            const auto type = stream.type();
-            if (type != openzl::Type::Serial
-                && (type != openzl::Type::Numeric || stream.eltWidth() != widths[i])) {
-                return false;
-            }
-            const auto size = stream.contentSize();
-            if (size != 0) {
-                readers.readers[i].reset(std::string_view(static_cast<const char*>(stream.ptr()), size));
-            }
-        }
-        if (!wire::writeMessage(descriptor, readers, 0, output)) return false;
-        return output.size() <= static_cast<size_t>(std::numeric_limits<int>::max()) && readers.consumedCanonicalMessage();
+        if (!openFieldStreams(streams, readers)) return false;
+        if (!wire::writeMessage(descriptor, readers, 0, output, maxWireBytes)) return false;
+        return readers.consumedCanonicalMessage();
     } catch (const UnsupportedWireLayout&) {
         return false;
     } catch (const openzl::Exception&) {
         decoder.reset();
         return false;
     }
+}
+
+struct ReadBoundedLegacyField {
+    template <InputType Type>
+    void operator()(Message& message, const FieldDescriptor* field, FieldStreams& readers,
+            ReconstructionBudget& budget)
+    {
+        using T = typename InputTraits<Type>::type;
+        auto& cursor = readers.value(*field, 0);
+        auto read = [&]() -> T {
+            if constexpr (std::is_same_v<T, std::string>) {
+                const auto bytes = readers.readString(cursor, readers.readLength());
+                budget.chargeString(bytes.size());
+                return std::string(bytes);
+            } else if constexpr (std::is_same_v<T, bool>) {
+                return wire::readNumber<uint8_t>(readers, cursor) != 0;
+            } else {
+                return wire::readNumber<T>(readers, cursor);
+            }
+        };
+        const auto* reflection = message.GetReflection();
+        if (field->is_repeated()) {
+            const auto count = readers.readLength();
+            auto repeated = reflection->GetMutableRepeatedFieldRef<T>(&message, field);
+            for (uint32_t i = 0; i < count; ++i) repeated.Add(read());
+        } else {
+            (reflection->*InputTraits<Type>::Set)(&message, field, read());
+        }
+    }
+};
+
+void readBoundedLegacyMessage(Message& message, FieldStreams& readers, ReconstructionBudget& budget,
+        int depth = 0)
+{
+    if (depth > ReconstructionBudget::maxDepth) {
+        throw std::length_error("Decoded protobuf exceeds the reconstruction depth limit");
+    }
+    const auto* descriptor = message.GetDescriptor();
+    const auto* reflection = message.GetReflection();
+    while (readers.hasFields()) {
+        const auto type = readers.readFieldType();
+        if (type == kStop) return;
+        const auto* field = descriptor->FindFieldByNumber(readers.readFieldId());
+        if (field == nullptr || type != static_cast<uint32_t>(field->cpp_type())) {
+            throw std::runtime_error("Legacy protobuf field id or type mismatch");
+        }
+        if (type != FieldDescriptor::CPPTYPE_MESSAGE) {
+            call(CPPTypeToInputType[type], ReadBoundedLegacyField{}, message, field, readers, budget);
+        } else if (field->is_repeated()) {
+            const auto count = readers.readLength();
+            readers.expectChildren(count);
+            for (uint32_t i = 0; i < count; ++i) {
+                readers.expectChild();
+                readBoundedLegacyMessage(*reflection->AddMessage(&message, field), readers, budget, depth + 1);
+            }
+        } else {
+            readBoundedLegacyMessage(*reflection->MutableMessage(&message, field), readers, budget, depth + 1);
+        }
+    }
+}
+
+std::string decompressBoundedLegacyProtobuf(std::string_view frame, const Message& prototype,
+        size_t maxWireBytes, size_t maxReconstructionBytes)
+{
+    openzl::DCtx decoder;
+    const auto outputs = decoder.decompress(frame);
+    FieldStreams readers;
+    if (!openFieldStreams(outputs, readers)) throw std::runtime_error("Unexpected output type");
+
+    std::string result;
+    const auto* descriptor = prototype.GetDescriptor();
+    if (ZL_isLittleEndian() && wire::supportsCanonicalEmission(*descriptor)) {
+        auto canonical = readers;
+        try {
+            if (wire::writeMessage(*descriptor, canonical, 0, result, maxWireBytes)
+                    && canonical.consumedCanonicalMessage()) return result;
+        } catch (const wire::ProvisionalWireOverflow&) {
+            // Reflection can discard superseded values, so enforce its own budget during normalization.
+        } catch (const UnsupportedWireLayout&) {
+        }
+    }
+    result.clear();
+    ReconstructionBudget budget(maxReconstructionBytes);
+    google::protobuf::Arena arena(budget.arenaOptions());
+    auto* message = prototype.New(&arena);
+    try {
+        readBoundedLegacyMessage(*message, readers, budget);
+    } catch (const UnsupportedWireLayout&) {
+        throw std::runtime_error("Incomplete legacy protobuf field streams");
+    }
+    wire::checkSerializedSize(message->ByteSizeLong(), maxWireBytes);
+    if (!message->SerializeToString(&result)) throw std::runtime_error("Failed to serialize legacy protobuf message");
+    return result;
 }
 
 } // namespace
