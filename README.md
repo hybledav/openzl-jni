@@ -31,18 +31,18 @@ java --enable-native-access=ALL-UNNAMED -cp "your-application-classpath" your.Ma
      <dependency>
          <groupId>io.github.hybledav</groupId>
          <artifactId>openzl-jni</artifactId>
-         <version>0.3.0-4</version>
+         <version>VERSION</version>
      </dependency>
 
      <dependency>
          <groupId>io.github.hybledav</groupId>
          <artifactId>openzl-jni</artifactId>
-         <version>0.3.0-4</version>
+         <version>VERSION</version>
          <classifier>linux_amd64</classifier>
      </dependency>
      ```
 
-     Use the same version for both artifacts. See [Maven Central](https://central.sonatype.com/artifact/io.github.hybledav/openzl-jni) for available versions.
+     Replace `VERSION` with the release shown on [Maven Central](https://central.sonatype.com/artifact/io.github.hybledav/openzl-jni).
 
      Swap `linux_amd64` for the classifier that matches your target:
 

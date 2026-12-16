@@ -630,6 +630,8 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
 
 // Keep the original cursors unchanged if the frame needs legacy reconstruction.
 struct StructuredWireFrame {
+    using Cursor = StructuredValueCursor;
+
     openzl::protobuf::StringReader fieldIds;
     openzl::protobuf::StringReader fieldTypes;
     openzl::protobuf::StringReader fieldLengths;
@@ -836,6 +838,14 @@ void decompressStructuredProtoTo(
     // The indexed byte and string-length views are owned by this decompression context.
     DCtx dctx;
     const auto outputs = dctx.decompress(compressed);
+    reconstructStructuredProtoTo(outputs, message, proto);
+}
+
+void reconstructStructuredProtoTo(
+        const std::vector<openzl::Output>& outputs,
+        google::protobuf::Message& message,
+        std::string& proto)
+{
     auto frame = indexStructuredOutputs(outputs);
     const auto* descriptor = message.GetDescriptor();
     if (jni::wire::supportsCanonicalEmission(*descriptor)) {

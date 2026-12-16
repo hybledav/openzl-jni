@@ -62,6 +62,8 @@ private:
 };
 
 struct FieldStreams {
+    using Cursor = WireReader;
+
     std::array<WireReader, kNumInputs> readers;
 
     WireReader& at(InputType type) { return readers.at(static_cast<size_t>(type)); }

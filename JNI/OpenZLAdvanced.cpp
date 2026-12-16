@@ -1,13 +1,17 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLNativeSupport.h"
+#include "OpenZLTypedFrame.h"
 #include "openzl/cpp/CCtx.hpp"
 #include "openzl/cpp/DCtx.hpp"
 #include "openzl/cpp/Input.hpp"
 #include "openzl/cpp/FrameInfo.hpp"
 #include "openzl/cpp/Output.hpp"
 #include "openzl/codecs/zl_lz.h"
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <vector>
 
 namespace {
@@ -162,6 +166,184 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         }
         return result;
     } catch (...) { translate(env, "decompressOutputs"); return nullptr; }
+}
+
+namespace {
+constexpr size_t kStreamMetadataWords = 7;
+constexpr size_t kStreamMetadataBytes = kStreamMetadataWords * sizeof(uint32_t);
+
+int typedOutputKind(openzl::Type type)
+{
+    switch (type) {
+        case openzl::Type::Serial: return 0;
+        case openzl::Type::Struct: return 1;
+        case openzl::Type::Numeric: return 2;
+        case openzl::Type::String: return 3;
+        default: throw std::invalid_argument("Unknown output type");
+    }
+}
+
+void putNativeRegion(JNIEnv* env, jbyteArray output, size_t& position, const void* src, size_t bytes)
+{
+    if (bytes == 0) return;
+    env->SetByteArrayRegion(output, javaSize(position), javaSize(bytes), static_cast<const jbyte*>(src));
+    checkJava(env);
+    position += bytes;
+}
+
+template <size_t Words>
+void putMetadata(JNIEnv* env, jbyteArray output, size_t& position, const std::array<uint32_t, Words>& words)
+{
+    std::array<jbyte, Words * 4> encoded;
+    for (size_t i = 0; i < Words; ++i) {
+        for (size_t j = 0; j < 4; ++j) {
+            encoded[i * 4 + j] = static_cast<jbyte>((words[i] >> (j * 8)) & 0xFF);
+        }
+    }
+    putNativeRegion(env, output, position, encoded.data(), encoded.size());
+}
+
+struct TypedStreamSpec {
+    int type;
+    size_t width;
+    size_t count;
+    size_t payload;
+    size_t lengthBytes;
+    openzl::poly::optional<int> metadata;
+};
+} // namespace
+
+namespace {
+jint openTypedFrame(
+        JNIEnv* env,
+        jbyteArray compressed,
+        size_t inputSize,
+        jbyteArray workspace,
+        jint metadataKey,
+        jlongArray opened)
+{
+    if (compressed == nullptr || workspace == nullptr) {
+        throwNew(env, JniRefs().nullPointerException, "Typed frame and workspace are required");
+        return -1;
+    }
+    try {
+        std::array<char, 512> prefix;
+        const size_t prefixSize = std::min(prefix.size(), inputSize);
+        if (prefixSize > 0) {
+            env->GetByteArrayRegion(compressed, 0, javaSize(prefixSize), reinterpret_cast<jbyte*>(prefix.data()));
+            checkJava(env);
+        }
+        using FrameInfo = std::unique_ptr<ZL_FrameInfo, decltype(&ZL_FrameInfo_free)>;
+        FrameInfo info(ZL_FrameInfo_create(prefix.data(), prefixSize), ZL_FrameInfo_free);
+        std::string fullInput;
+        const auto readRest = [&] {
+            fullInput.resize(inputSize);
+            std::memcpy(fullInput.data(), prefix.data(), prefixSize);
+            env->GetByteArrayRegion(compressed, javaSize(prefixSize), javaSize(inputSize - prefixSize),
+                    reinterpret_cast<jbyte*>(fullInput.data() + prefixSize));
+            checkJava(env);
+        };
+        if (!info && inputSize > prefixSize) {
+            // A valid header may extend beyond the prefix. Let the original parser retry.
+            readRest();
+            info.reset(ZL_FrameInfo_create(fullInput.data(), fullInput.size()));
+        }
+        if (!info) {
+            throw openzl::ExceptionBuilder("FrameInfo: Corrupt OpenZL compressed frame")
+                    .withErrorCode(ZL_ErrorCode_corruption)
+                    .build();
+        }
+        const size_t count = openzl::unwrap(ZL_FrameInfo_getNumOutputs(info.get()));
+        const auto capacity = static_cast<size_t>(env->GetArrayLength(workspace));
+        size_t predicted = sizeof(uint32_t);
+        if (capacity < predicted || count > (capacity - predicted) / kStreamMetadataBytes) return -1;
+        predicted += count * kStreamMetadataBytes;
+        for (size_t i = 0; i < count; ++i) {
+            const size_t dataSize = openzl::unwrap(ZL_FrameInfo_getDecompressedSize(info.get(), javaSize(i)));
+            if (dataSize > capacity - predicted) return -1;
+            predicted += dataSize;
+            if (openzl::Type(openzl::unwrap(ZL_FrameInfo_getOutputType(info.get(), javaSize(i)))) == openzl::Type::String) {
+                const auto elements = ZL_FrameInfo_getNumElts(info.get(), javaSize(i));
+                // Older frames cannot report the number of strings before decode.
+                if (ZL_isError(elements)) return -1;
+                const auto n = ZL_validResult(elements);
+                if (n > (capacity - predicted) / sizeof(uint32_t)) return -1;
+                predicted += n * sizeof(uint32_t);
+            }
+        }
+
+        if (inputSize > prefixSize && fullInput.empty()) readRest();
+        if (fullInput.empty()) fullInput.assign(prefix.data(), prefixSize);
+        auto frame = std::make_unique<openzl::jni::TypedFrame>(std::move(fullInput), count);
+        const auto& outputs = frame->outputs;
+        auto publish = [&] (jint size) {
+            jlong ptr = reinterpret_cast<jlong>(frame.get());
+            env->SetLongArrayRegion(opened, 0, 1, &ptr);
+            checkJava(env);
+            frame.release();
+            return size;
+        };
+        std::vector<TypedStreamSpec> specs;
+        specs.reserve(outputs.size());
+        size_t actual = sizeof(uint32_t);
+        if (outputs.size() != count) throw std::runtime_error("Decoded stream count differs from the frame header");
+        for (const auto& stream : outputs) {
+            const int type = typedOutputKind(stream.type());
+            const size_t size = stream.contentSize();
+            const size_t countElts = stream.numElts();
+            if (countElts > static_cast<size_t>(std::numeric_limits<jsize>::max())) return publish(-1);
+            const size_t width = type == 3 ? 0 : stream.eltWidth();
+            if (kStreamMetadataBytes > capacity - actual) return publish(-1);
+            actual += kStreamMetadataBytes;
+            if (size > capacity - actual) return publish(-1);
+            actual += size;
+            if (type == 3 && countElts > (capacity - actual) / sizeof(uint32_t)) return publish(-1);
+            const size_t lens = type == 3 ? countElts * sizeof(uint32_t) : 0;
+            actual += lens;
+            specs.push_back({type, width, countElts, size, lens, stream.getIntMetadata(metadataKey)});
+        }
+
+        size_t position = 0;
+        putMetadata(env, workspace, position, std::array<uint32_t, 1>{static_cast<uint32_t>(count)});
+        for (size_t i = 0; i < count; ++i) {
+            const auto& spec = specs[i];
+            const auto& stream = outputs[i];
+            putMetadata(env, workspace, position, std::array<uint32_t, kStreamMetadataWords>{
+                    static_cast<uint32_t>(spec.type), static_cast<uint32_t>(spec.width),
+                    static_cast<uint32_t>(spec.count), spec.metadata.has_value() ? uint32_t(1) : uint32_t(0),
+                    spec.metadata.has_value() ? static_cast<uint32_t>(*spec.metadata) : uint32_t(0),
+                    static_cast<uint32_t>(spec.payload), static_cast<uint32_t>(spec.lengthBytes),
+            });
+            putNativeRegion(env, workspace, position, stream.ptr(), spec.payload);
+            if (spec.lengthBytes != 0) putNativeRegion(env, workspace, position, stream.stringLens(), spec.lengthBytes);
+        }
+        return publish(javaSize(position));
+    } catch (...) {
+        translate(env, "decodeInto");
+        return -1;
+    }
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_openIntoNative(
+        JNIEnv* env, jclass, jbyteArray compressed, jint length, jbyteArray workspace, jint metadataKey, jlongArray opened)
+{
+    if (compressed == nullptr) {
+        throwNew(env, JniRefs().nullPointerException, "Typed input is required");
+        return -1;
+    }
+    if (length < 0 || length > env->GetArrayLength(compressed)) {
+        throwNew(env, JniRefs().illegalArgumentException, "Invalid typed input length");
+        return -1;
+    }
+    return openTypedFrame(env, compressed, static_cast<size_t>(length), workspace, metadataKey, opened);
+}
+
+extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_closeNative(
+        JNIEnv*, jclass, jlong address)
+{
+    delete reinterpret_cast<openzl::jni::TypedFrame*>(address);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setOptionsNative(

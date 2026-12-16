@@ -1,12 +1,14 @@
 package io.github.hybledav;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedOutputStream;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Reusable field-stream input for the OpenZL Protobuf codec. Control streams preserve protobuf structure while
@@ -45,10 +47,14 @@ public final class OpenZLStructuredProtoInputs {
     private int fieldCount;
     private int cachedFieldCount;
 
+    private FieldStream[] scalarColumns = new FieldStream[0];
+    private int scalarColumnCount;
+
     public OpenZLStructuredProtoInputs reset() {
         fieldIds.reset();
         fieldTypes.reset();
         fieldLengths.reset();
+        clearScalarColumns();
         int remaining = RETAINED_FIELD_BUFFER_BYTES;
         for (int i = 0; i < fieldCount; i++) {
             FieldStream stream = fields[i];
@@ -247,6 +253,103 @@ public final class OpenZLStructuredProtoInputs {
 
     public void writeRepeatedMessageHeader(int fieldNumber, int count) {
         writeRepeatedHeader(fieldNumber, CppType.MESSAGE, count);
+    }
+
+    /** Starts a repeated message with scalar fields identified by column index. */
+    public void beginRepeatedScalarMessage(int fieldNumber, int rows, int columns) {
+        if (columns < 0) {
+            throw new IllegalArgumentException("Scalar column count must be nonnegative");
+        }
+        writeRepeatedMessageHeader(fieldNumber, rows);
+        clearScalarColumns();
+        if (scalarColumns.length < columns) {
+            scalarColumns = new FieldStream[columns];
+        }
+        scalarColumnCount = columns;
+    }
+
+    /**
+     * Precomputed row headers for up to eight optional doubles and strings, in field-number
+     * order. A set bit in {@code doubleFields} identifies a double column. Other columns
+     * contain strings. Presence masks use this same field order.
+     */
+    public static final class ScalarRowLayout {
+        private final byte[][] ids;
+        private final byte[][] types;
+        private final int[] fixedWireSizes;
+
+        public ScalarRowLayout(int[] fieldNumbers, int doubleFields) {
+            int fields = fieldNumbers.length;
+            if (fields == 0 || fields > 8 || doubleFields < 0 || doubleFields >= (1 << fields)) {
+                throw new IllegalArgumentException("Invalid scalar row layout");
+            }
+            int previous = 0;
+            for (int field : fieldNumbers) {
+                if (field <= previous || field >= (1 << 29)) {
+                    throw new IllegalArgumentException("Expected increasing protobuf field numbers");
+                }
+                previous = field;
+            }
+            int masks = 1 << fields;
+            ids = new byte[masks][];
+            types = new byte[masks][];
+            fixedWireSizes = new int[masks];
+            for (int mask = 0; mask < masks; mask++) {
+                int present = Integer.bitCount(mask);
+                ByteBuffer rowIds = ByteBuffer.allocate(Integer.BYTES * present).order(ByteOrder.LITTLE_ENDIAN);
+                ByteBuffer rowTypes = ByteBuffer.allocate(Integer.BYTES * (present + 1)).order(ByteOrder.LITTLE_ENDIAN);
+                int fixedWireSize = 0;
+                for (int column = 0; column < fields; column++) {
+                    if ((mask & (1 << column)) == 0) continue;
+                    boolean numeric = (doubleFields & (1 << column)) != 0;
+                    rowIds.putInt(fieldNumbers[column]);
+                    rowTypes.putInt(numeric ? CppType.DOUBLE.code : CppType.STRING.code);
+                    fixedWireSize += CodedOutputStream.computeTagSize(fieldNumbers[column])
+                            + (numeric ? Double.BYTES : 0);
+                }
+                rowTypes.putInt(0);
+                ids[mask] = rowIds.array();
+                types[mask] = rowTypes.array();
+                fixedWireSizes[mask] = fixedWireSize;
+            }
+        }
+    }
+
+    /** Writes a row header and returns the wire bytes for its tags and doubles. */
+    public int writeScalarControlRow(ScalarRowLayout layout, int present) {
+        fieldIds.writeBytes(layout.ids[present]);
+        fieldTypes.writeBytes(layout.types[present]);
+        return layout.fixedWireSizes[present];
+    }
+
+    public void writeScalarCellDouble(int column, int fieldTag, double value) {
+        scalarColumn(column, fieldTag, ValueKind.DOUBLE).data.writeDoubleLE(value);
+    }
+
+    public int writeScalarCellStringAndGetLength(int column, int fieldTag, String value) {
+        FieldStream stream = scalarColumn(column, fieldTag, ValueKind.STRING);
+        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+        fieldLengths.writeIntLE(bytes.length);
+        stream.lengths.writeIntLE(bytes.length);
+        stream.data.writeBytes(bytes);
+        return bytes.length;
+    }
+
+    private FieldStream scalarColumn(int column, int fieldTag, ValueKind kind) {
+        Objects.checkIndex(column, scalarColumnCount);
+        FieldStream stream = scalarColumns[column];
+        if (stream == null || stream.tag != fieldTag || stream.kind != kind.code) {
+            stream = fieldStream(fieldTag, kind);
+            scalarColumns[column] = stream;
+        }
+        return stream;
+    }
+
+    private void clearScalarColumns() {
+        if (scalarColumnCount > 0) {
+            Arrays.fill(scalarColumns, 0, scalarColumnCount, null);
+            scalarColumnCount = 0;
+        }
     }
 
     public void writeStop() {
