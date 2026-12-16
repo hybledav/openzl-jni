@@ -128,6 +128,63 @@ class TestAdvancedInterfaces {
             assertArrayEquals(payload(),c.decompressOutputs(c.compress(payload()))[0].bytes());
         }
     }
+
+    @Test
+    void borrowedDirectInputsReadOnlyTheirCapturedRanges() {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(8);
+        bytes.put(new byte[]{99, 1, 2, 3, 4, 5, 6, 99}).flip().position(1).limit(7);
+        ByteBuffer readOnly = bytes.asReadOnlyBuffer();
+        ByteBuffer numbers = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        numbers.position(4).limit(12);
+        numbers.putInt(4, 42).putInt(8, -7);
+        int[] lengths = {2, 0, 4};
+        TypedInput[] inputs = {
+                TypedInput.directSerial(bytes), TypedInput.directStructs(readOnly, 3),
+                TypedInput.directNumeric(numbers, Integer.BYTES), TypedInput.directStrings(readOnly, lengths),
+                TypedInput.serial(bytes), TypedInput.directSerial(ByteBuffer.allocateDirect(0)),
+                TypedInput.directStrings(ByteBuffer.allocateDirect(0), new int[]{0, 0})
+        };
+        assertEquals(1, bytes.position());
+        assertEquals(7, bytes.limit());
+        assertEquals(1, readOnly.position());
+        assertEquals(4, numbers.position());
+
+        bytes.clear().put(1, (byte) 11);
+        readOnly.position(4);
+        numbers.clear().putInt(4, 100);
+        lengths[0] = 4;
+
+        try (var compressor = new OpenZLCompressor(OpenZLGraph.GENERIC)) {
+            TypedOutput[] outputs = compressor.decompressOutputs(compressor.compressInputs(inputs));
+            byte[] updated = {11, 2, 3, 4, 5, 6};
+            assertArrayEquals(updated, outputs[0].bytes());
+            assertEquals(OpenZLType.STRUCT, outputs[1].type());
+            assertEquals(3, outputs[1].elementWidth());
+            assertArrayEquals(updated, outputs[1].bytes());
+            assertArrayEquals(new int[]{100, -7}, outputs[2].ints());
+            assertArrayEquals(updated, outputs[3].bytes());
+            assertArrayEquals(new int[]{2, 0, 4}, outputs[3].stringLengths());
+            assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6}, outputs[4].bytes());
+            assertEquals(0, outputs[5].elementCount());
+            assertArrayEquals(new int[]{0, 0}, outputs[6].stringLengths());
+        }
+    }
+
+    @Test
+    void borrowedDirectInputsValidateShapeAndNumericAlignment() {
+        ByteBuffer bytes = ByteBuffer.allocateDirect(16).order(ByteOrder.nativeOrder());
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directSerial(ByteBuffer.allocate(4)));
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directStructs(bytes, 3));
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directStrings(bytes, new int[]{15}));
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directStrings(bytes, new int[]{-1, 17}));
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directNumeric(bytes, 3));
+        ByteOrder opposite = ByteOrder.nativeOrder() == ByteOrder.LITTLE_ENDIAN
+                ? ByteOrder.BIG_ENDIAN : ByteOrder.LITTLE_ENDIAN;
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directNumeric(bytes.order(opposite), 4));
+        bytes.order(ByteOrder.nativeOrder()).position(1).limit(9);
+        assertThrows(IllegalArgumentException.class, () -> TypedInput.directNumeric(bytes, 4));
+    }
+
     @Test void invalidInputsFailBeforeNativeAndClosedObjectsRejectNewOperations() {
         assertThrows(NullPointerException.class,()->TypedInput.serial((byte[])null));
         assertThrows(NullPointerException.class,()->TypedInput.serial((ByteBuffer)null));

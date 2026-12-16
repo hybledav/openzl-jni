@@ -56,9 +56,31 @@ class TestSddlIntegration {
 
     @Test
     void compileRequiresValidProgram() {
-        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class,
+        OpenZLSddlException ex = assertThrows(OpenZLSddlException.class,
                 () -> OpenZLSddl.compile(": UnknownType", true, 0));
         assertTrue(ex.getMessage().toLowerCase().contains("unknown"));
+        assertEquals("<jni>", ex.sourceName());
+        assertEquals("<jni>:1:1", ex.location());
+    }
+
+    @Test
+    void namedCompilationReportsTheOriginalSourceRangeWithoutDebugInfo() {
+        String sourceName = "file:///C:/test/records.sddl";
+        OpenZLSddlException ex = assertThrows(OpenZLSddlException.class,
+                () -> OpenZLSddl.compile("Field = Byte;\n    $", sourceName, false, 0));
+        assertEquals(sourceName, ex.sourceName());
+        assertEquals(sourceName + ":2:5", ex.location());
+        assertTrue(ex.getMessage().contains("    $"));
+    }
+
+    @Test
+    void namedCompilationProducesUsableBytecode() {
+        byte[] compiled = OpenZLSddl.compile(SIMPLE_SDDL, "records.sddl", true, 0);
+        byte[] input = {1, 2, 3, 4};
+        try (var compressor = new OpenZLCompressor()) {
+            compressor.configureSddl(compiled);
+            assertArrayEquals(input, compressor.decompress(compressor.compress(input)));
+        }
     }
 
     @Test

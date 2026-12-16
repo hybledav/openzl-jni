@@ -57,16 +57,20 @@ public class OpenZLCompressor implements AutoCloseable {
         }
     }
 
-    /** Compress typed streams in order using the configured graph (GENERIC accepts mixed streams).
-     * Input factories snapshot arrays and buffers; outputs preserve type and stream order.
+    /**
+     * Compresses typed streams in order using the configured graph. {@code GENERIC} accepts mixed streams.
+     * Inputs created with a {@code TypedInput.direct*} factory borrow their payload bytes until this call returns.
      */
     public byte[] compressInputs(TypedInput... inputs) {
         ensureOpen();
         Objects.requireNonNull(inputs, "inputs");
         if (inputs.length == 0) throw new IllegalArgumentException("At least one input is required");
         TypedInput[] snapshot = inputs.clone();
-        for (TypedInput input : snapshot) Objects.requireNonNull(input, "input");
-        return compressInputsNative(snapshot);
+        boolean hasDirectInputs = false;
+        for (TypedInput input : snapshot) {
+            hasDirectInputs |= Objects.requireNonNull(input, "input").directData != null;
+        }
+        return hasDirectInputs ? compressBorrowedInputsNative(snapshot) : compressInputsNative(snapshot);
     }
     public TypedOutput[] decompressOutputs(byte[] frame) {
         ensureOpen();
@@ -105,6 +109,7 @@ public class OpenZLCompressor implements AutoCloseable {
         return getWarningsNative(true);
     }
     private native byte[] compressInputsNative(TypedInput[] inputs);
+    private native byte[] compressBorrowedInputsNative(TypedInput[] inputs);
     private native TypedOutput[] decompressOutputsNative(byte[] frame);
     private native void setOptionsNative(boolean decompression, int[] values);
     private native void configureLzNative(int[] values);

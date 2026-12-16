@@ -65,8 +65,10 @@ JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWi
         jstring, jbyteArray, jbyteArray);
 
 JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNative(JNIEnv*, jclass, jstring, jboolean, jint);
+JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNamedNative(JNIEnv*, jclass, jstring, jstring, jboolean, jint);
 
 JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressInputsNative(JNIEnv*, jobject, jobjectArray);
+JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressBorrowedInputsNative(JNIEnv*, jobject, jobjectArray);
 JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_decompressOutputsNative(JNIEnv*, jobject, jbyteArray);
 JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setOptionsNative(JNIEnv*, jobject, jboolean, jintArray);
 JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureLzNative(JNIEnv*, jobject, jintArray);
