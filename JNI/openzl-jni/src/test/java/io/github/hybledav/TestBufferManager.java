@@ -4,6 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -39,6 +42,67 @@ final class TestBufferManager {
             assertSame(first, second, "Expected pooled buffer to be reused");
             assertEquals(0, second.position());
             manager.release(second);
+        }
+    }
+
+    @Test
+    void defaultRetentionIsBoundedAfterABurst() {
+        try (OpenZLBufferManager manager = OpenZLBufferManager.builder().build()) {
+            int capacity = 256 * 1024;
+            Set<ByteBuffer> burst = Collections.newSetFromMap(new IdentityHashMap<>());
+            for (int i = 0; i < 32; ++i) {
+                burst.add(manager.acquire(capacity));
+            }
+            burst.forEach(manager::release);
+
+            int reused = 0;
+            for (int i = 0; i < burst.size(); ++i) {
+                if (burst.contains(manager.acquire(capacity))) {
+                    reused++;
+                }
+            }
+            assertEquals(16, reused);
+        }
+    }
+
+    @Test
+    void retentionBudgetCountsLargerBuffersAndAllowsReuseAfterCheckout() {
+        try (OpenZLBufferManager manager = OpenZLBufferManager.builder()
+                .minimumCapacity(32)
+                .alignment(32)
+                .maxRetainedBytesPerThread(96)
+                .build()) {
+            ByteBuffer small = manager.acquire(32);
+            ByteBuffer large = manager.acquire(64);
+            ByteBuffer extra = manager.acquire(64);
+            manager.release(small);
+            manager.release(large);
+            manager.release(extra);
+
+            assertSame(small, manager.acquire(32));
+            assertSame(large, manager.acquire(32));
+            ByteBuffer replacement = manager.acquire(64);
+            assertNotSame(extra, replacement);
+
+            manager.release(replacement);
+            manager.release(small);
+            manager.release(large);
+            assertSame(small, manager.acquire(32));
+            assertSame(replacement, manager.acquire(64));
+            assertNotSame(large, manager.acquire(64));
+        }
+    }
+
+    @Test
+    void zeroBudgetDisablesReuseWithoutLimitingAllocation() {
+        assertThrows(IllegalArgumentException.class,
+                () -> OpenZLBufferManager.builder().maxRetainedBytesPerThread(-1));
+        try (OpenZLBufferManager manager = OpenZLBufferManager.builder()
+                .maxRetainedBytesPerThread(0)
+                .build()) {
+            ByteBuffer first = manager.acquire(1024);
+            manager.release(first);
+            assertNotSame(first, manager.acquire(1024));
         }
     }
 

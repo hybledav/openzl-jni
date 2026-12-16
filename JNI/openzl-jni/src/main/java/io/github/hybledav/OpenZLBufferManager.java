@@ -13,15 +13,18 @@ import java.util.Objects;
  * Compress/decompress calls are most efficient when users provide direct
  * buffers. This manager keeps a per-thread cache so callers can obtain
  * a buffer of at least the desired capacity without constantly allocating.
+ * By default, each thread can cache up to 4 MiB of returned buffer capacity.
  */
 public final class OpenZLBufferManager implements AutoCloseable {
     private final ThreadLocal<PoolState> pool;
     private final int alignment;
     private final int minimumCapacity;
+    private final long maxRetainedBytesPerThread;
 
-    private OpenZLBufferManager(int minimumCapacity, int alignment) {
+    private OpenZLBufferManager(int minimumCapacity, int alignment, long maxRetainedBytesPerThread) {
         this.minimumCapacity = Math.max(1, minimumCapacity);
         this.alignment = Math.max(1, alignment);
+        this.maxRetainedBytesPerThread = maxRetainedBytesPerThread;
         this.pool = ThreadLocal.withInitial(PoolState::new);
     }
 
@@ -59,7 +62,8 @@ public final class OpenZLBufferManager implements AutoCloseable {
     }
 
     /**
-     * Release the buffer so it can be reused by subsequent {@link #acquire(int)} calls.
+     * Release the buffer so it can be reused by subsequent {@link #acquire(int)} calls
+     * if it fits within the thread's remaining retention budget.
      * Only the exact buffer borrowed on the current thread can be returned.
      * Foreign buffers, views and duplicate releases are ignored without changing their cursors.
      */
@@ -103,6 +107,7 @@ public final class OpenZLBufferManager implements AutoCloseable {
         // Identity is essential: ByteBuffer equality/hash codes depend on mutable content.
         // Weak references let abandoned checked-out buffers remain eligible for normal GC.
         private final List<WeakReference<ByteBuffer>> borrowed = new ArrayList<>();
+        private long retainedBytes;
 
         private PoolState() {
             // Pre-create a few buckets for common sizes. We use powers of two starting from
@@ -124,6 +129,8 @@ public final class OpenZLBufferManager implements AutoCloseable {
             ByteBuffer buffer = pollFromBucket(bucketIndex, capacity);
             if (buffer == null) {
                 buffer = allocateDirect(capacity);
+            } else {
+                retainedBytes -= buffer.capacity();
             }
             borrowed.removeIf(reference -> reference.get() == null);
             borrowed.add(new WeakReference<>(buffer));
@@ -149,14 +156,16 @@ public final class OpenZLBufferManager implements AutoCloseable {
                 return;
             }
             buffer.clear();
-            int bucketIndex = bucketIndex(buffer.capacity());
-            if (bucketIndex < buckets.size()) {
-                buckets.get(bucketIndex).addLast(buffer);
+            int capacity = buffer.capacity();
+            if (capacity <= maxRetainedBytesPerThread - retainedBytes) {
+                buckets.get(bucketIndex(capacity)).addLast(buffer);
+                retainedBytes += capacity;
             }
         }
 
         void clear() {
             borrowed.clear();
+            retainedBytes = 0;
             for (ArrayDeque<ByteBuffer> bucket : buckets) {
                 bucket.clear();
             }
@@ -195,6 +204,7 @@ public final class OpenZLBufferManager implements AutoCloseable {
     public static final class Builder {
         private int minimumCapacity = 64 * 1024;
         private int alignment = 64;
+        private long maxRetainedBytesPerThread = 4L * 1024 * 1024;
 
         private Builder() {}
 
@@ -208,8 +218,23 @@ public final class OpenZLBufferManager implements AutoCloseable {
             return this;
         }
 
+        /**
+         * Limits the total capacity of returned buffers cached by this manager on each thread.
+         * The default is 4 MiB. Zero disables reuse. Calls to {@link OpenZLBufferManager#acquire(int)}
+         * can still allocate larger buffers, which are discarded when returned.
+         *
+         * @throws IllegalArgumentException if the limit is negative
+         */
+        public Builder maxRetainedBytesPerThread(long bytes) {
+            if (bytes < 0) {
+                throw new IllegalArgumentException("maxRetainedBytesPerThread must be non-negative");
+            }
+            this.maxRetainedBytesPerThread = bytes;
+            return this;
+        }
+
         public OpenZLBufferManager build() {
-            return new OpenZLBufferManager(minimumCapacity, alignment);
+            return new OpenZLBufferManager(minimumCapacity, alignment, maxRetainedBytesPerThread);
         }
     }
 }
