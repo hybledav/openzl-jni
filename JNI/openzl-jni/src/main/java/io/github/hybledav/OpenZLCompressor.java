@@ -208,13 +208,32 @@ public class OpenZLCompressor implements AutoCloseable {
     }
 
     public ByteBuffer decompress(ByteBuffer src, OpenZLBufferManager buffers) {
+        return decompress(src, buffers, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Decompresses a frame into a pooled direct buffer with a caller-supplied payload size limit.
+     * A frame that declares more than {@code maxOutputBytes} bytes is rejected before acquiring a
+     * buffer or consuming the source. The pool may supply a buffer with a larger capacity to reuse
+     * an allocation, but decompression is restricted to the frame's declared output size.
+     *
+     * @throws IllegalArgumentException if the limit is negative or the frame declares a larger output
+     */
+    public ByteBuffer decompress(ByteBuffer src, OpenZLBufferManager buffers, int maxOutputBytes) {
         ensureOpen();
         Objects.requireNonNull(buffers, "buffers");
         requireDirect(src, "src");
+        if (maxOutputBytes < 0) {
+            throw new IllegalArgumentException("maxOutputBytes must be non-negative");
+        }
         ByteBuffer srcView = src.duplicate();
-        long expected = getDecompressedSize(srcView);
-        ByteBuffer dst = buffers.acquire(checkedCapacity(expected));
+        int outputSize = checkedCapacity(getDecompressedSize(srcView));
+        if (outputSize > maxOutputBytes) {
+            throw new IllegalArgumentException("Decompressed size " + outputSize + " exceeds limit " + maxOutputBytes);
+        }
+        ByteBuffer dst = buffers.acquire(outputSize);
         try {
+            dst.limit(outputSize);
             int written = decompress(srcView, dst);
             src.position(src.limit());
             dst.limit(written);
