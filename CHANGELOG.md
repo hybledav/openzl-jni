@@ -1,16 +1,6 @@
 # Changelog
 
-## 0.3.0-4
-
-- Decode supported structured Protobuf frames directly to Protobuf wire bytes in
-  the native codec. Frames that require the Java decoder still decode through
-  the existing path.
-- Reuse structured field streams and decode buffers. Callers on the same thread
-  can reuse an `OpenZLStructuredProtobuf.DecodeWorkspace`.
-- Check structured stream lengths and nesting during native decode. Continue to
-  accept legacy frames that omit the root terminator.
-
-See the [release pull request](https://github.com/hybledav/openzl-jni/pull/9).
+Published Maven Central releases.
 
 ## 0.3.0-3
 
@@ -49,10 +39,10 @@ and configurable LZ controls. It continues to use upstream OpenZL 0.3.0.
 - `configureLz(LzOptions)` exposes strategy, window, acceleration, hash/search
   settings and entropy thresholds.
 
-See the [interface guide](docs/UNRELEASED_INTERFACES.md) for examples, lifecycle
+See the [interface guide](docs/JAVA_API.md) for examples, lifecycle
 rules and testing scope. These APIs are available in `0.3.0-2` on
 [Maven Central](https://repo.maven.apache.org/maven2/io/github/hybledav/openzl-jni/0.3.0-2/).
-See the [release validation record](docs/VALIDATION_0_3_0_2.md).
+See the [release validation record](docs/archive/VALIDATION_0_3_0_2.md).
 
 ## 0.3.0-1
 
@@ -69,6 +59,6 @@ Read [the upgrade notes](https://hybledav.github.io/openzl-jni/#compatibility)
 before writing for older readers: the default frame format is now 27; select
 24 explicitly for OpenZL 0.2.0 readers.
 
-A [small published-artifact benchmark](docs/BENCHMARK_0_3_0_1.md) found about
+A [small published-artifact benchmark](docs/archive/BENCHMARK_0_3_0_1.md) found about
 12–33% faster level-6 numeric compression on synthetic inputs, with little
 change on the ZSTD byte path. Results are specific to the data and machine.

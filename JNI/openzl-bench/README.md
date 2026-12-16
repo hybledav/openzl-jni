@@ -1,46 +1,43 @@
-# openzl-bench
+# Protobuf codec benchmark
 
-Extensible protobuf codec benchmark module comparing:
-
-- `openzl-trained-*` candidates (fast-enc/fast-dec/best-ratio/balanced/speed)
-- `openzl-untrained`
-- `gzip`
-- `zstd`
-- `lz4`
-- `pure` (no compression baseline)
+This development benchmark compares trained and untrained OpenZL, gzip, Zstd,
+LZ4, and uncompressed Protobuf. The same payload collection feeds training and
+measurement. Use it for codec diagnostics and local iteration.
 
 ## Run
 
-From repo root:
+Run from the repository root with the native build prerequisites in the
+[project README](../../README.md#build-from-source). To benchmark the published
+package’s code, start from its linked source revision.
 
 ```bash
-mvn -f JNI/pom.xml -pl openzl-jni -am -Dnative.build=true -DskipTests package
-mvn -f JNI/pom.xml -pl openzl-bench -am -DskipTests exec:java
+mvn -f JNI/pom.xml -pl openzl-bench -am -Dnative.build=true -DskipTests install
+mvn -f JNI/pom.xml -pl openzl-bench exec:java
 ```
 
-Optional dataset override:
+To select a different SAO file, use `sao.path`.
 
 ```bash
-mvn -f JNI/pom.xml -pl openzl-bench -am -DskipTests exec:java -Dsao.path=/path/to/sao.bz2
+mvn -f JNI/pom.xml -pl openzl-bench exec:java -Dsao.path=/path/to/sao.bz2
 ```
 
-## Tunables
+## Options
 
-- `-Dbench.payload.mode=sao-batch` (`sao-batch` reuses shared SAO batch generator from `openzl-utils`; `dynamic` keeps synthetic benchmark schema)
+- `-Dbench.payload.mode=sao` uses the columnar SAO schema. Use `dynamic` for the synthetic schema.
 - `-Dbench.payload.count=256`
 - `-Dbench.payload.chunk.bytes=4096`
 - `-Dbench.warmup.iterations=1000`
 - `-Dbench.measure.iterations=10000`
-- `-Dbench.threads=4`
-- `-Dbench.openzl.train.max.secs=30`
+- `-Dbench.threads` defaults to half of the available processors, with a minimum of one.
+- `-Dbench.openzl.train.max.secs=120`
 - `-Dbench.openzl.train.threads=4`
-- `-Dbench.openzl.train.samples=256`
-- `-Dbench.openzl.train.pareto=false`
+- `-Dbench.openzl.train.samples` defaults to the payload count.
+- `-Dbench.openzl.train.pareto=true`
 - `-Dbench.openzl.candidates=5`
 - `-Dbench.rank.weight.encode=0.45`
 - `-Dbench.rank.weight.decode=0.25`
 - `-Dbench.rank.weight.ratio=0.30`
-- `-Dbench.openzl.inspect=true`
+- `-Dbench.openzl.inspect=false`
 - `-Dbench.openzl.inspect.dir=.bench-logs/openzl-graphs`
 
 ## Extending with new codecs

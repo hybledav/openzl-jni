@@ -3,261 +3,311 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>OpenZL JNI – Java API documentation</title>
-  <meta name="description" content="OpenZL JNI 0.3.0-2 Java documentation: compression, numeric Transformer, LZ profiles, trained dictionary bundles, graph persistence and upgrade compatibility.">
+  <title>OpenZL JNI documentation</title>
+  <meta name="description" content="OpenZL JNI 0.3.0-3 documentation for Java byte arrays, structured Protobuf, direct buffers, compression graphs and training.">
   <meta name="robots" content="index,follow">
   <meta name="google-site-verification" content="eJeEd3bDfdvDj78BDvt6CVLTqOmqFuHOg6vxVlIYtcU">
   <link rel="canonical" href="https://hybledav.github.io/openzl-jni/">
   <style>
     :root {
       color-scheme: light dark;
-      --bg: #111111;
-      --fg: #f3f3f3;
-      --muted: #cccccc;
-      --accent: #9bd6ff;
-      --border: #2c2c2c;
-      --code-bg: #1b1b1b;
+      --background: #ffffff;
+      --text: #17212f;
+      --muted: #46566a;
+      --link: #174eac;
+      --line: #d7dfe8;
+      --surface: #f3f6fa;
     }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #121920;
+        --text: #edf2f7;
+        --muted: #b7c5d5;
+        --link: #a6c8ff;
+        --line: #394a5d;
+        --surface: #1c2733;
+      }
+    }
+
+    * { box-sizing: border-box; }
+
     body {
       margin: 0;
-      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-      background: var(--bg);
-      color: var(--fg);
-      line-height: 1.5;
+      font: 1rem/1.6 system-ui, sans-serif;
+      color: var(--text);
+      background: var(--background);
     }
-    main {
-      max-width: 860px;
-      margin: 0 auto;
-      padding: 3rem 1.5rem 4rem;
-    }
-    header {
-      margin-bottom: 2rem;
-    }
-    header h1 {
-      margin: 0;
-      font-size: 2.25rem;
-    }
-    header p {
-      margin: 0.75rem 0 0;
-      color: var(--muted);
-    }
-    nav {
-      border-top: 1px solid var(--border);
-      border-bottom: 1px solid var(--border);
-      padding: 0.75rem 0;
-      margin-bottom: 2rem;
-    }
-    nav a {
-      display: inline-block;
-      margin-right: 1.25rem;
-      color: var(--accent);
-      text-decoration: none;
-      font-size: 0.95rem;
-    }
-    nav a:hover,
-    nav a:focus {
-      text-decoration: underline;
-    }
-    h2 {
-      margin-top: 2.5rem;
-      font-size: 1.6rem;
-    }
-    h3 {
-      margin-top: 1.75rem;
-      font-size: 1.3rem;
-    }
-    p {
-      margin: 0.75rem 0;
-      color: var(--fg);
-    }
-    ul, ol {
-      padding-left: 1.25rem;
-    }
-    li {
-      margin: 0.35rem 0;
-      color: var(--fg);
-    }
+
     a {
-      color: var(--accent);
+      color: var(--link);
+      text-underline-offset: .18em;
     }
+
+    :focus-visible {
+      outline: 2px solid var(--link);
+      outline-offset: 3px;
+    }
+
+    .page {
+      max-width: 71rem;
+      margin-inline: auto;
+      padding: clamp(1.25rem, 4vw, 3.5rem) clamp(1rem, 4vw, 2.5rem);
+    }
+
+    .page-header {
+      padding-bottom: 1.5rem;
+      border-bottom: 1px solid var(--line);
+    }
+
+    h1, h2, h3 { line-height: 1.2; }
+
+    h1 {
+      margin: 0 0 .45rem;
+      font-size: clamp(1.8rem, 5vw, 2.6rem);
+      letter-spacing: -.025em;
+    }
+
+    h2 { margin: 0 0 .8rem; font-size: 1.65rem; }
+    h3 { margin: 1.5rem 0 .55rem; font-size: 1.2rem; }
+    p { margin: .55rem 0 1rem; }
+    ul { padding-inline-start: 1.3rem; }
+    li + li { margin-top: .35rem; }
+
+    .intro, .version, footer { color: var(--muted); }
+    .version { margin: .35rem 0; font-size: .9rem; }
+
+    .project-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: .45rem 1rem;
+      margin: .85rem 0 0;
+      padding: 0;
+      list-style: none;
+    }
+
+    .project-links li + li { margin-top: 0; }
+
+    .layout {
+      display: grid;
+      grid-template-columns: 11rem minmax(0, 1fr);
+      gap: clamp(1.5rem, 4vw, 3rem);
+      padding-top: 2rem;
+    }
+
+    .toc {
+      position: sticky;
+      top: 1.5rem;
+      align-self: start;
+      max-height: calc(100vh - 3rem);
+      overflow-y: auto;
+      border-inline-end: 1px solid var(--line);
+      padding-inline-end: 1rem;
+      font-size: .93rem;
+    }
+
+    .toc h2 { font-size: 1rem; }
+    .toc ul { margin: 0; padding: 0; list-style: none; }
+    .toc li { margin: .15rem 0; }
+    .toc a { display: block; padding-block: .2rem; }
+
+    section { scroll-margin-block-start: 1.25rem; }
+    section + section {
+      margin-top: 2.1rem;
+      padding-top: 2rem;
+      border-top: 1px solid var(--line);
+    }
+
     code {
-      font-family: "JetBrains Mono", "Fira Code", "SFMono-Regular", ui-monospace, monospace;
-      background: var(--code-bg);
-      padding: 0.15rem 0.35rem;
-      border-radius: 4px;
-      font-size: 0.95rem;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+      font-size: .91em;
+      overflow-wrap: anywhere;
+      background: var(--surface);
+      border-radius: .2rem;
+      padding: .08em .25em;
     }
+
     pre {
-      overflow-x: auto;
-      background: var(--code-bg);
-      padding: 1rem 1.25rem;
-      border-radius: 6px;
-      border: 1px solid var(--border);
-      font-size: 0.95rem;
-      line-height: 1.45;
+      max-width: 100%;
+      margin: 1rem 0;
+      padding: .9rem 1rem;
+      overflow: auto;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: .4rem;
+      font-size: .93rem;
+      line-height: 1.55;
     }
+
+    pre code { padding: 0; font-size: inherit; overflow-wrap: normal; }
+
     table {
       width: 100%;
+      margin: .8rem 0 1.2rem;
       border-collapse: collapse;
-      margin: 1.5rem 0;
-      font-size: 0.95rem;
+      table-layout: fixed;
+      font-size: .92rem;
     }
-    table th,
-    table td {
-      border: 1px solid var(--border);
-      padding: 0.6rem 0.75rem;
+
+    th, td {
+      border-bottom: 1px solid var(--line);
+      padding: .48rem .6rem;
       text-align: left;
+      vertical-align: top;
+      overflow-wrap: anywhere;
     }
-    table th {
-      background: #181818;
-      font-weight: 600;
-    }
+
+    th { background: var(--surface); font-weight: 650; }
+    th:first-child { width: 36%; }
+
     footer {
-      margin-top: 3rem;
-      font-size: 0.9rem;
-      color: var(--muted);
-      border-top: 1px solid var(--border);
-      padding-top: 1.75rem;
+      margin-top: 2.5rem;
+      padding-top: .85rem;
+      border-top: 1px solid var(--line);
+      font-size: .9rem;
+    }
+
+    @media (max-width: 44rem) {
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; padding-top: 1rem; }
+      .toc {
+        position: static;
+        max-height: none;
+        border-inline-end: 0;
+        border-bottom: 1px solid var(--line);
+        padding: 0 0 .85rem;
+      }
+      .toc ul { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .15rem .65rem; }
+      pre { padding: .7rem; }
+      th, td { padding-inline: .35rem; }
+    }
+
+    @media (max-width: 24rem) {
+      pre, table { font-size: .86rem; }
     }
   </style>
 </head>
 <body>
-  <main>
-    <header>
-      <h1>OpenZL JNI – Java API documentation</h1>
-      <p>
-        Java bindings for the Meta OpenZL compressor.
-      </p>
+  <div class="page">
+    <header class="page-header">
+      <p class="version">Maven release 0.3.0-3</p>
+      <h1>OpenZL JNI documentation</h1>
+      <p class="intro">Java bindings for Meta’s OpenZL compression engine.</p>
+      <ul class="project-links">
+        <li><a href="https://github.com/hybledav/openzl-jni">GitHub repository</a></li>
+        <li><a href="https://github.com/hybledav/openzl-jni/blob/main/CHANGELOG.md">Changelog</a></li>
+        <li><a href="https://repo.maven.apache.org/maven2/io/github/hybledav/openzl-jni/0.3.0-3/">Maven Central</a></li>
+        <li><a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></li>
+      </ul>
     </header>
 
-    <nav aria-label="table of contents">
-      <a href="#unreleased-interfaces">Wrapper 0.3.0-2 APIs</a>
-      <a href="#release-0-3">What's new in 0.3.0</a>
-      <a href="#getting-started">Getting started</a>
-      <a href="#quick-start">Quick start</a>
-      <a href="#buffers">Direct buffers</a>
-      <a href="#numeric">Numeric helpers</a>
-      <a href="#transformer">Numeric Transformer</a>
-      <a href="#sddl">SDDL</a>
-      <a href="#metadata">Frame metadata</a>
-      <a href="#profiles">Graphs &amp; profiles</a>
-      <a href="#training">Training</a>
-      <a href="#dictionaries">Dictionary bundles</a>
-      <a href="#saved-graphs">Saved graphs</a>
-      <a href="#compatibility">Upgrading from 0.2.0</a>
-    </nav>
+    <div class="layout">
+      <nav class="toc" aria-labelledby="toc-heading">
+        <h2 id="toc-heading">On this page</h2>
+        <ul>
+          <li><a href="#getting-started">Installation</a></li>
+          <li><a href="#quick-start">Quick start</a></li>
+          <li><a href="#structured-protobuf">Structured Protobuf</a></li>
+          <li><a href="#buffers">Direct buffers</a></li>
+          <li><a href="#numeric">Numeric arrays</a></li>
+          <li><a href="#sddl">SDDL</a></li>
+          <li><a href="#metadata">Frame metadata</a></li>
+          <li><a href="#profiles">Graphs and profiles</a></li>
+          <li><a href="#training">Training</a></li>
+          <li><a href="#dictionaries">Dictionary bundles</a></li>
+          <li><a href="#saved-graphs">Saved graphs</a></li>
+          <li><a href="#compatibility">Frame compatibility</a></li>
+        </ul>
+      </nav>
 
-    <section id="unreleased-interfaces">
-      <h2>Wrapper 0.3.0-2 interfaces</h2>
-      <p>Wrapper 0.3.0-2 extends the Java interfaces while continuing to use
-        OpenZL 0.3.0. These methods are published in <code>0.3.0-2</code> and are not available in <code>0.3.0-1</code>.</p>
-      <ul>
-        <li><code>compressInputs(TypedInput...)</code> and <code>decompressOutputs(...)</code>
-          support mixed serial, numeric, fixed-width and binary string streams.
-          Array/buffer factories snapshot inputs and preserve buffer cursors.</li>
-        <li><code>CompressionOptions</code>, <code>DecompressionOptions</code> and
-          <code>LzOptions</code> expose checksums, codec fusion and advanced LZ settings.</li>
-        <li><code>OpenZLException</code> carries native codes/context for typed operations;
-          named compression/decompression warning getters return snapshots.</li>
-        <li><code>setTryGraphCacheBudget(bytes)</code> opts into caching eligible
-          codec outputs during graph trials. Zero disables it. The budget covers
-          cached entry payloads, not all native memory.</li>
-        <li><code>DictionaryBundleProvider</code> loads a dictionary bundle from a
-          frame's ID before decoding. Callbacks run before native array pinning;
-          independent compressor instances can share a thread-safe provider.</li>
-        <li><code>OpenZLProtobuf.trainCandidates</code> preserves graphs and bundles.
-          Use <code>convertWithCandidate</code>, <code>convertWithDictionary</code>
-          or <code>convertWithDictionaryProvider</code> for dictionary-aware conversion.</li>
-      </ul>
-      <p>The <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/UNRELEASED_INTERFACES.md">interface guide</a>
-        covers examples, persistence and cleanup. Existing graph-only training and
-        conversion calls remain available.</p>
-    </section>
+      <main>
+        <section id="getting-started">
+          <span id="release-0-3"></span>
+          <h2>Installation</h2>
+          <p>OpenZL JNI runs on Java 11 or newer. Add the Java artifact and one native artifact for your platform. Use the same version for both.</p>
+          <pre tabindex="0"><code class="language-xml">&lt;properties&gt;
+    &lt;openzl-jni.version&gt;0.3.0-3&lt;/openzl-jni.version&gt;
+&lt;/properties&gt;
 
-    <section id="release-0-3">
-      <h2>What's new in 0.3.0-1</h2>
-      <p>This release wraps OpenZL 0.3.0. Release numbers follow
-        <code>upstream-version-wrapper-revision</code>: the first wrapper release
-        for each upstream version ends in <code>-1</code>.</p>
-      <ul>
-        <li><a href="#transformer">Numeric Compression Transformer</a> builds a graph
-          for each input at level 7 and above.</li>
-        <li><a href="#lz">LZ profile</a> and trainer use the upgraded native LZ engine.
-          Big-endian integer profiles and SDDL2 are also available.</li>
-        <li><a href="#dictionaries">Training candidates</a> preserve both the graph
-          and dictionary bundle for saving and reuse.</li>
-        <li><a href="#saved-graphs">Brute-force selection and binary graph persistence</a>
-          let you reuse a configured compressor.</li>
-        <li><a href="#compatibility">Frame format 27 is the default</a>; select 24
-          explicitly when writing for OpenZL 0.2.0 readers.</li>
-      </ul>
-      <p>In a small Linux benchmark against the published <code>0.2.0-1</code>
-        release, level-6 numeric compression improved by about 12–33%, while
-        ZSTD byte-array speed stayed close to the earlier release. These
-        synthetic results depend on the workload and machine. See the
-        <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/BENCHMARK_0_3_0_1.md">benchmark method and full results</a>
-        and <a href="https://github.com/meta/openzl/releases/tag/v0.3.0">upstream release notes</a>.</p>
-    </section>
+&lt;dependencies&gt;
+    &lt;dependency&gt;
+        &lt;groupId&gt;io.github.hybledav&lt;/groupId&gt;
+        &lt;artifactId&gt;openzl-jni&lt;/artifactId&gt;
+        &lt;version&gt;${openzl-jni.version}&lt;/version&gt;
+    &lt;/dependency&gt;
+    &lt;dependency&gt;
+        &lt;groupId&gt;io.github.hybledav&lt;/groupId&gt;
+        &lt;artifactId&gt;openzl-jni&lt;/artifactId&gt;
+        &lt;version&gt;${openzl-jni.version}&lt;/version&gt;
+        &lt;classifier&gt;linux_amd64&lt;/classifier&gt;
+        &lt;scope&gt;runtime&lt;/scope&gt;
+    &lt;/dependency&gt;
+&lt;/dependencies&gt;</code></pre>
+          <table>
+            <thead><tr><th scope="col">Platform</th><th scope="col">Native classifier</th></tr></thead>
+            <tbody>
+              <tr><td>Linux x86-64</td><td><code>linux_amd64</code></td></tr>
+              <tr><td>macOS Apple Silicon</td><td><code>macos_arm64</code></td></tr>
+              <tr><td>Windows x86-64</td><td><code>windows_amd64</code></td></tr>
+            </tbody>
+          </table>
+          <p>On Java 24 or newer, grant native access at launch with
+            <code>--enable-native-access=ALL-UNNAMED</code> if your application runs on the class path.</p>
+        </section>
 
-    <section id="getting-started">
-      <h2>Getting started</h2>
-      <p>
-        Add the portable Java artifact and the classifier that matches your platform. Replace the classifier with
-        <code>macos_arm64</code> or <code>windows_amd64</code> when needed.
-      </p>
-      <pre><code class="language-xml">&lt;dependency&gt;
-  &lt;groupId&gt;io.github.hybledav&lt;/groupId&gt;
-  &lt;artifactId&gt;openzl-jni&lt;/artifactId&gt;
-  &lt;version&gt;VERSION&lt;/version&gt;
-&lt;/dependency&gt;
+        <section id="quick-start">
+          <h2>Quick start</h2>
+          <p>Compress a byte array and read it back with <code>OpenZLCompressor</code>.</p>
+          <pre tabindex="0"><code class="language-java">import io.github.hybledav.OpenZLCompressor;
+import java.nio.charset.StandardCharsets;
 
-&lt;dependency&gt;
-  &lt;groupId&gt;io.github.hybledav&lt;/groupId&gt;
-  &lt;artifactId&gt;openzl-jni&lt;/artifactId&gt;
-  &lt;version&gt;VERSION&lt;/version&gt;
-  &lt;classifier&gt;linux_amd64&lt;/classifier&gt;
-&lt;/dependency&gt;</code></pre>
-      <p>
-        Java 11 or newer is supported at runtime. Releases are built with JDK 21
-        and classes are compiled with <code>--release 11</code>.
-        The 0.3.0-2 source is also tested with JDK 25. Java 25 applications
-        on the class path should launch with <code>--enable-native-access=ALL-UNNAMED</code>.
-        See the <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_25.md">Java 25 guide</a>.
-        <code>OpenZLNative.load()</code> extracts the bundled <code>libopenzl_jni</code> library automatically.
-      </p>
-      <p>
-        Published coordinates: <a href="https://central.sonatype.com/artifact/io.github.hybledav/openzl-jni"><code>io.github.hybledav:openzl-jni</code> on Maven Central</a>. Replace <code>VERSION</code> with the release listed there.
-      </p>
-    </section>
+byte[] input = "Hello, OpenZL!".getBytes(StandardCharsets.UTF_8);
 
-    <section id="quick-start">
-      <h2>Quick start: byte array round trip</h2>
-      <pre><code class="language-java">import io.github.hybledav.OpenZLCompressor;
-import io.github.hybledav.OpenZLCompressionInfo;
-
-byte[] payload = "openzl-jni quick start".getBytes(StandardCharsets.UTF_8);
-
-try (OpenZLCompressor compressor = new OpenZLCompressor()) {
-    byte[] compressed = compressor.compress(payload);
-    byte[] restored = compressor.decompress(compressed);
-
-    OpenZLCompressionInfo info = compressor.inspect(compressed);
-    System.out.printf("restored=%s, compressed=%d bytes%n",
-            java.util.Arrays.equals(payload, restored),
-            info.compressedSize());
+try (var compressor = new OpenZLCompressor()) {
+    byte[] frame = compressor.compress(input);
+    byte[] decoded = compressor.decompress(frame);
+    System.out.println(new String(decoded, StandardCharsets.UTF_8));
 }</code></pre>
-      <p>
-        By default <code>OpenZLCompressor</code> uses the <code>ZSTD</code> graph. The inspect call returns size
-        information, detected graph, data flavour, element count, and format version.
-      </p>
-    </section>
+          <p>Reuse a compressor for sequential calls. Use a separate instance for each concurrent operation.</p>
+        </section>
 
-    <section id="buffers">
-      <h2>Direct buffers and pooling</h2>
-      <pre><code class="language-java">import io.github.hybledav.OpenZLBufferManager;
+        <section id="structured-protobuf">
+          <h2>Structured Protobuf</h2>
+          <p>Register the message descriptor and write the fields into an
+            <code>OpenZLStructuredProtoInputs</code> buffer. This example uses Protobuf’s
+            <code>Int32Value</code>, whose only field is an integer.</p>
+          <pre tabindex="0"><code class="language-java">import com.google.protobuf.Int32Value;
+import io.github.hybledav.OpenZLProtobuf;
+import io.github.hybledav.OpenZLStructuredProtoInputs;
+import io.github.hybledav.OpenZLStructuredProtobuf;
+
+var message = Int32Value.of(42);
+var descriptor = Int32Value.getDescriptor();
+OpenZLProtobuf.registerSchema(descriptor);
+
+var fields = new OpenZLStructuredProtoInputs();
+int number = Int32Value.VALUE_FIELD_NUMBER;
+int tag = OpenZLStructuredProtoInputs.fieldTag(
+        OpenZLStructuredProtoInputs.rootPathHash(), number);
+fields.writeInt32Field(number, tag, message.getValue());
+fields.writeStop();
+
+byte[] frame = OpenZLStructuredProtobuf.compress(fields, null, descriptor);
+Int32Value decoded = Int32Value.parseFrom(
+        OpenZLStructuredProtobuf.decompress(frame, descriptor));
+System.out.println(decoded.getValue());</code></pre>
+          <p>The <code>null</code> argument selects the descriptor’s default graph.
+            Pass a serialized trained graph to use it instead. Call <code>reset()</code>
+            before writing the next message to reuse the buffer on the same thread.</p>
+        </section>
+
+        <section id="buffers">
+          <h2>Direct buffers and pooling</h2>
+          <pre tabindex="0"><code class="language-java">import io.github.hybledav.OpenZLBufferManager;
 import io.github.hybledav.OpenZLCompressor;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
-byte[] payload = "direct buffers keep JNI zero-copy".getBytes(StandardCharsets.UTF_8);
+byte[] payload = "compress with direct buffers".getBytes(StandardCharsets.UTF_8);
 
 try (OpenZLBufferManager buffers = OpenZLBufferManager.builder()
         .minimumCapacity(1 &lt;&lt; 12)
@@ -279,19 +329,20 @@ try (OpenZLBufferManager buffers = OpenZLBufferManager.builder()
     buffers.release(compressed);
     buffers.release(restored);
 }</code></pre>
-      <p>
-        Use <code>compress(src, dst)</code> when you manage the destination buffer yourself. The static helper
-        <code>OpenZLCompressor.maxCompressedSize(int)</code> returns the upper bound used by <code>acquireForCompression</code>.
-        Destination buffers must be writable; input and output regions must not overlap.
-        Use a separate compressor instance for each concurrent operation.
-      </p>
-    </section>
+          <p>
+            Use <code>compress(src, dst)</code> when you manage the destination buffer yourself. The static helper
+            <code>OpenZLCompressor.maxCompressedSize(int)</code> returns the upper bound used by <code>acquireForCompression</code>.
+            Use writable destination buffers and keep the input and output regions disjoint.
+            Return the exact pooled buffer on the thread that borrowed it, then stop using it.
+          </p>
+        </section>
 
-    <section id="numeric">
-      <h2>Numeric helpers</h2>
-      <pre><code class="language-java">import io.github.hybledav.OpenZLCompressor;
+        <section id="numeric">
+          <h2>Numeric helpers</h2>
+          <pre tabindex="0"><code class="language-java">import io.github.hybledav.OpenZLCompressor;
 import io.github.hybledav.OpenZLCompressionInfo;
 import io.github.hybledav.OpenZLGraph;
+import java.util.Arrays;
 
 int[] readings = new int[1024];
 for (int i = 0; i &lt; readings.length; i++) {
@@ -300,21 +351,23 @@ for (int i = 0; i &lt; readings.length; i++) {
 
 try (OpenZLCompressor compressor = new OpenZLCompressor(OpenZLGraph.NUMERIC)) {
     byte[] compressed = compressor.compressInts(readings);
-    int[] restored = compressor.decompressInts(compressed);
+    if (!Arrays.equals(readings, compressor.decompressInts(compressed))) {
+        throw new IllegalStateException("Numeric round trip failed");
+    }
 
     OpenZLCompressionInfo info = compressor.inspect(compressed);
     System.out.println("graph=" + info.graph() + ", flavor=" + info.flavor());
 }</code></pre>
-      <p>
-        Array helpers exist for <code>long</code>, <code>float</code>, and <code>double</code>. Empty arrays return <code>byte[0]</code>.
-        These methods avoid extra array-to-byte conversions when the data is already typed.
-      </p>
-      <h3 id="transformer">Numeric Compression Transformer</h3>
-      <p><code>NUMERIC</code> uses the Transformer at compression level 7 and above.
-        The default remains level 6. The Transformer chooses a graph for each
-        numeric input without sample training; measure the speed/size tradeoff
-        on your own data before increasing the level.</p>
-      <pre><code id="example-transformer" class="language-java">import io.github.hybledav.*;
+          <p>
+            Array helpers exist for <code>long</code>, <code>float</code>, and <code>double</code>. Empty arrays return <code>byte[0]</code>.
+            These methods avoid extra array-to-byte conversions when the data is already typed.
+          </p>
+          <h3 id="transformer">Numeric Compression Transformer</h3>
+          <p><code>NUMERIC</code> uses the Transformer at compression level 7 and above.
+            The default remains level 6. The Transformer chooses a graph for each
+            numeric input without sample training. Measure the speed and size
+            tradeoff on your own data before increasing the level.</p>
+          <pre tabindex="0"><code id="example-transformer" class="language-java">import io.github.hybledav.*;
 import java.util.Arrays;
 
 int[] readings = new int[4096];
@@ -326,16 +379,18 @@ try (OpenZLCompressor compressor = new OpenZLCompressor(OpenZLGraph.NUMERIC)) {
         throw new IllegalStateException("Numeric round trip failed");
     }
 }</code></pre>
-      <p>Use <code>new OpenZLCompressor(OpenZLGraph.TRANSFORMER_NUMERIC)</code>
-        to select the Transformer directly. Typed int, long, float and double
-        helpers work with it. These new frames need a compatible newer reader.</p>
-    </section>
+          <p>Use <code>new OpenZLCompressor(OpenZLGraph.TRANSFORMER_NUMERIC)</code>
+            to select the Transformer directly. Typed int, long, float and double
+            helpers work with it. The resulting frames require a reader that supports the Transformer.</p>
+        </section>
 
-    <section id="sddl">
-      <h2>Structured data with SDDL</h2>
-      <pre><code class="language-java">import io.github.hybledav.OpenZLCompressor;
+        <section id="sddl">
+          <h2>Structured data with SDDL</h2>
+          <pre tabindex="0"><code class="language-java">import io.github.hybledav.OpenZLCompressor;
 import io.github.hybledav.OpenZLProfile;
 import io.github.hybledav.OpenZLSddl;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 
 String rowStreamSddl = String.join("\n",
         "field_width = 4;",
@@ -359,26 +414,29 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
     compressor.configureProfile(OpenZLProfile.SERIAL, java.util.Map.of());
     byte[] serial = compressor.compress(payload);
 
-    compressor.reset();
     compressor.configureSddl(compiled);
     byte[] structured = compressor.compress(payload);
+    if (!Arrays.equals(payload, compressor.decompress(structured))) {
+        throw new IllegalStateException("SDDL round trip failed");
+    }
 
     System.out.printf("serial=%d B, sddl=%d B%n", serial.length, structured.length);
 }</code></pre>
-      <p>
-        <code>reset()</code> retains the current graph, level, target format and
-        dictionary bundle. Use <code>configureProfile</code> or
-        <code>configureSddl</code> to select another pipeline.
-        <code>OpenZLSddl.compile</code> compiles SDDL v1. To load an SDDL2 file, use
-        <code>configureProfile(OpenZLProfile.SDDL2, Map.of("TBD", descriptionPath))</code>.
-      </p>
-    </section>
+          <p>
+            <code>reset()</code> retains the current graph, level, target format and
+            dictionary bundle. Use <code>configureProfile</code> or
+            <code>configureSddl</code> to select another pipeline.
+            <code>OpenZLSddl.compile</code> compiles SDDL v1. To load an SDDL2 file, use
+            <code>configureProfile(OpenZLProfile.SDDL2, Map.of("TBD", descriptionPath))</code>.
+          </p>
+        </section>
 
-    <section id="metadata">
-      <h2>Inspecting frame metadata</h2>
-      <pre><code class="language-java">import io.github.hybledav.OpenZLCompressor;
+        <section id="metadata">
+          <h2>Inspecting frame metadata</h2>
+          <pre tabindex="0"><code class="language-java">import io.github.hybledav.OpenZLCompressor;
 import io.github.hybledav.OpenZLCompressionInfo;
 import io.github.hybledav.OpenZLCompressionLevel;
+import java.nio.charset.StandardCharsets;
 
 byte[] payload = "inspect me for metadata".getBytes(StandardCharsets.UTF_8);
 
@@ -392,78 +450,80 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             info.compressedSize(),
             info.flavor());
 }</code></pre>
-      <p>
-        <code>OpenZLCompressionInfo</code> also exposes <code>compressionRatio()</code>, the inferred <code>OpenZLGraph</code>, and
-        optional element counts for structured frames. Use <code>serialize()</code>
-        or <code>serializeToJson()</code> for inspection; use
-        <a href="#saved-graphs"><code>serializeCompressor()</code></a> for binary
-        graph persistence, saving any dictionary bundle separately.
-      </p>
-    </section>
+          <p>
+            <code>OpenZLCompressionInfo</code> also exposes <code>compressionRatio()</code>, the inferred <code>OpenZLGraph</code>, and
+            optional element counts for structured frames. Use <code>serialize()</code>
+            or <code>serializeToJson()</code> for inspection. Use
+            <a href="#saved-graphs"><code>serializeCompressor()</code></a> for binary
+            graph persistence, saving any dictionary bundle separately.
+          </p>
+        </section>
 
-    <section id="profiles">
-      <h2>Graphs</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Graph</th>
-            <th>ID</th>
-            <th>Description</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td><code>AUTO</code></td><td>-1</td><td>Select the default graph (currently ZSTD).</td></tr>
-          <tr><td><code>ZSTD</code></td><td>0</td><td>General purpose LZ77 + entropy.</td></tr>
-          <tr><td><code>GENERIC</code></td><td>1</td><td>Lightweight transforms before entropy coding.</td></tr>
-          <tr><td><code>NUMERIC</code></td><td>2</td><td>Optimised for numeric primitives.</td></tr>
-          <tr><td><code>STORE</code></td><td>3</td><td>No compression (passthrough).</td></tr>
-          <tr><td><code>BITPACK</code></td><td>4</td><td>Bitpacking for small ranges.</td></tr>
-          <tr><td><code>FSE</code></td><td>5</td><td>Finite State Entropy.</td></tr>
-          <tr><td><code>HUFFMAN</code></td><td>6</td><td>Huffman-only entropy stage.</td></tr>
-          <tr><td><code>ENTROPY</code></td><td>7</td><td>Generic entropy coding.</td></tr>
-          <tr><td><code>CONSTANT</code></td><td>8</td><td>Fast path for constant or near-constant inputs.</td></tr>
-          <tr><td><code>TRANSFORMER_NUMERIC</code></td><td>9</td><td>Neural selection of numeric compression graphs.</td></tr>
-        </tbody>
-      </table>
+        <section id="profiles">
+          <h2>Graphs and profiles</h2>
+          <p>A graph specifies the compression pipeline. A profile configures a pipeline
+            for a data type and accepts profile-specific options.</p>
+          <h3>Built-in graphs</h3>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Graph</th>
+                <th scope="col">Description</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>AUTO</code></td><td>Select the default graph (currently ZSTD).</td></tr>
+              <tr><td><code>ZSTD</code></td><td>General purpose LZ77 + entropy.</td></tr>
+              <tr><td><code>GENERIC</code></td><td>Lightweight transforms before entropy coding.</td></tr>
+              <tr><td><code>NUMERIC</code></td><td>Optimised for numeric primitives.</td></tr>
+              <tr><td><code>STORE</code></td><td>No compression (passthrough).</td></tr>
+              <tr><td><code>BITPACK</code></td><td>Bitpacking for small ranges.</td></tr>
+              <tr><td><code>FSE</code></td><td>Finite State Entropy.</td></tr>
+              <tr><td><code>HUFFMAN</code></td><td>Huffman-only entropy stage.</td></tr>
+              <tr><td><code>ENTROPY</code></td><td>Generic entropy coding.</td></tr>
+              <tr><td><code>CONSTANT</code></td><td>Fast path for constant or near-constant inputs.</td></tr>
+              <tr><td><code>TRANSFORMER_NUMERIC</code></td><td>Neural selection of numeric compression graphs.</td></tr>
+            </tbody>
+          </table>
 
-      <h2>Profiles</h2>
-      <table>
-        <thead>
-          <tr>
-            <th>Profile</th>
-            <th>Key</th>
-            <th>Use case</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr><td><code>SERIAL</code></td><td><code>serial</code></td><td>General byte streams.</td></tr>
-          <tr><td><code>PYTORCH</code></td><td><code>pytorch</code></td><td>Tensors exported from PyTorch.</td></tr>
-          <tr><td><code>CSV</code></td><td><code>csv</code></td><td>Comma-separated rows.</td></tr>
-          <tr><td><code>LE&nbsp;I16</code></td><td><code>le-i16</code></td><td>Little-endian signed 16-bit sequences.</td></tr>
-          <tr><td><code>LE&nbsp;U16</code></td><td><code>le-u16</code></td><td>Little-endian unsigned 16-bit sequences.</td></tr>
-          <tr><td><code>LE&nbsp;I32</code></td><td><code>le-i32</code></td><td>Little-endian signed 32-bit values.</td></tr>
-          <tr><td><code>LE&nbsp;U32</code></td><td><code>le-u32</code></td><td>Little-endian unsigned 32-bit values.</td></tr>
-          <tr><td><code>LE&nbsp;I64</code></td><td><code>le-i64</code></td><td>Little-endian signed 64-bit values.</td></tr>
-          <tr><td><code>LE&nbsp;U64</code></td><td><code>le-u64</code></td><td>Little-endian unsigned 64-bit values.</td></tr>
-          <tr><td><code>PARQUET</code></td><td><code>parquet</code></td><td>Columnar data exported from Parquet.</td></tr>
-          <tr><td><code>SDDL</code></td><td><code>sddl</code></td><td>Precompiled SDDL programs.</td></tr>
-          <tr><td><code>SAO</code></td><td><code>sao</code></td><td>Sample Adaptive Optimisation pipeline.</td></tr>
-          <tr><td><code>LZ</code></td><td><code>lz</code></td><td>OpenZL's native LZ engine; byte input.</td></tr>
-          <tr><td><code>ZSTD</code></td><td><code>zstd</code></td><td>Zstandard profile, including dictionary training.</td></tr>
-          <tr><td><code>BIG_ENDIAN_<wbr>SIGNED_<wbr>16/32/64</code></td><td><code>be-i16 / be-i32 / be-i64</code></td><td>Signed big-endian sequences supplied as bytes.</td></tr>
-          <tr><td><code>BIG_ENDIAN_<wbr>UNSIGNED_<wbr>16/32/64</code></td><td><code>be-u16 / be-u32 / be-u64</code></td><td>Unsigned big-endian sequences supplied as bytes.</td></tr>
-          <tr><td><code>SDDL2</code></td><td><code>sddl2</code></td><td>SDDL2 description file, passed using the <code>TBD</code> argument.</td></tr>
-        </tbody>
-      </table>
-      <p>
-        List available profiles at runtime with <code>OpenZLCompressor.listProfiles()</code>. Use
-        <code>configureProfile(profile, Map&lt;String,String&gt; args)</code> to pass profile-specific parameters.
-      </p>
-      <h3 id="lz">Using the LZ profile</h3>
-      <p>Set the compression level before configuring a profile so its graph
-        generator can use that level. Levels 1–7 select the LZ engine's
-        supported compression tradeoffs.</p>
-      <pre><code id="example-lz" class="language-java">import io.github.hybledav.*;
+          <h3>Profiles</h3>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Profile</th>
+                <th scope="col">Key</th>
+                <th scope="col">Use case</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td><code>SERIAL</code></td><td><code>serial</code></td><td>General byte streams.</td></tr>
+              <tr><td><code>PYTORCH</code></td><td><code>pytorch</code></td><td>Tensors exported from PyTorch.</td></tr>
+              <tr><td><code>CSV</code></td><td><code>csv</code></td><td>Comma-separated rows.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_SIGNED_16</code></td><td><code>le-i16</code></td><td>Little-endian signed 16-bit sequences.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_UNSIGNED_16</code></td><td><code>le-u16</code></td><td>Little-endian unsigned 16-bit sequences.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_SIGNED_32</code></td><td><code>le-i32</code></td><td>Little-endian signed 32-bit values.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_UNSIGNED_32</code></td><td><code>le-u32</code></td><td>Little-endian unsigned 32-bit values.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_SIGNED_64</code></td><td><code>le-i64</code></td><td>Little-endian signed 64-bit values.</td></tr>
+              <tr><td><code>LITTLE_ENDIAN_UNSIGNED_64</code></td><td><code>le-u64</code></td><td>Little-endian unsigned 64-bit values.</td></tr>
+              <tr><td><code>PARQUET</code></td><td><code>parquet</code></td><td>Columnar data exported from Parquet.</td></tr>
+              <tr><td><code>SDDL</code></td><td><code>sddl</code></td><td>Precompiled SDDL programs.</td></tr>
+              <tr><td><code>SAO</code></td><td><code>sao</code></td><td>Sample Adaptive Optimisation pipeline.</td></tr>
+              <tr><td><code>LZ</code></td><td><code>lz</code></td><td>OpenZL’s native LZ engine for byte input.</td></tr>
+              <tr><td><code>ZSTD</code></td><td><code>zstd</code></td><td>Zstandard profile, including dictionary training.</td></tr>
+              <tr><td><code>BIG_ENDIAN_<wbr>SIGNED_<wbr>16/32/64</code></td><td><code>be-i16 / be-i32 / be-i64</code></td><td>Signed big-endian sequences supplied as bytes.</td></tr>
+              <tr><td><code>BIG_ENDIAN_<wbr>UNSIGNED_<wbr>16/32/64</code></td><td><code>be-u16 / be-u32 / be-u64</code></td><td>Unsigned big-endian sequences supplied as bytes.</td></tr>
+              <tr><td><code>SDDL2</code></td><td><code>sddl2</code></td><td>SDDL2 description file, passed using the <code>TBD</code> argument.</td></tr>
+            </tbody>
+          </table>
+          <p>
+            List available profiles at runtime with <code>OpenZLCompressor.listProfiles()</code>. Use
+            <code>configureProfile(profile, Map&lt;String,String&gt; args)</code> to pass profile-specific parameters.
+          </p>
+          <h3 id="lz">LZ profile</h3>
+          <p>Set the compression level before configuring a profile so its graph
+            generator can use that level. Levels 1–7 select the LZ engine's
+            supported compression tradeoffs.</p>
+          <pre tabindex="0"><code id="example-lz" class="language-java">import io.github.hybledav.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -477,48 +537,44 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
         throw new IllegalStateException("LZ round trip failed");
     }
 }</code></pre>
-    </section>
+        </section>
 
-    <section id="training">
-      <h2>Training</h2>
-      <p>
-        Train representative samples once and reuse the resulting candidates:
-      </p>
-      <ul>
-        <li><code>trainCandidates(profile, byte[][] inputs, options)</code> accepts sample arrays.</li>
-        <li><code>trainCandidatesFromDirectory(profile, directory, options)</code>
-          accepts an existing sample directory.</li>
-      </ul>
-      <p>Both return <code>TrainedCompressor[]</code>. Load a chosen candidate
-        with <code>configureTrained(candidate)</code>. Each candidate owns
-        defensive copies of its profile name, serialized graph and optional
-        dictionary bundle. Check that the returned array is nonempty before
-        selecting a candidate.</p>
-      <table>
-        <thead><tr><th>TrainOptions field</th><th>Meaning</th></tr></thead>
-        <tbody>
-          <tr><td><code>maxTimeSecs</code></td><td>ACE search budget for the whole search; default 1 second. Preprocessing, measurements and dictionary optimization can take additional time.</td></tr>
-          <tr><td><code>threads</code></td><td>Training worker count; default 1.</td></tr>
-          <tr><td><code>numSamples</code></td><td>Requested sample count; 0 leaves the native default.</td></tr>
-          <tr><td><code>paretoFrontier</code></td><td>Request candidates offering different speed/size tradeoffs.</td></tr>
-          <tr><td><code>maxNumCandidates</code></td><td>Limit returned candidates in upstream order; 0 leaves the native default. Limits of 1–5 are supported.</td></tr>
-          <tr><td><code>formatVersion</code></td><td>Target format; 0 uses the native default, 24 targets OpenZL 0.2.0 readers.</td></tr>
-          <tr><td><code>dictionaryTraining</code></td><td>Enable dictionary training with a supporting profile such as <code>zstd</code>; default false.</td></tr>
-        </tbody>
-      </table>
-      <p>The older <code>train</code> and <code>trainFromDirectory</code>
-        methods still return self-contained graphs as <code>byte[][]</code>.
-        They reject dictionary training because that return type cannot carry
-        the bundle. <code>configureProfile</code> selects a preset; it does
-        not reload a trained graph.</p>
-    </section>
+        <section id="training">
+          <h2>Training</h2>
+          <p>Train on representative samples and reuse the resulting candidates.</p>
+          <ul>
+            <li><code>trainCandidates(profile, byte[][] inputs, options)</code> accepts sample arrays.</li>
+            <li><code>trainCandidatesFromDirectory(profile, directory, options)</code>
+              accepts an existing sample directory.</li>
+          </ul>
+          <p>Both methods return <code>TrainedCompressor[]</code>. Check for an empty
+            result before selecting a candidate, then load it with
+            <code>configureTrained(candidate)</code>. A candidate contains its profile
+            name, serialized graph and optional dictionary bundle.</p>
+          <table>
+            <thead><tr><th scope="col">TrainOptions field</th><th scope="col">Meaning</th></tr></thead>
+            <tbody>
+              <tr><td><code>maxTimeSecs</code></td><td>ACE search budget in seconds, defaulting to 1. Preprocessing, measurements and dictionary optimization can take additional time.</td></tr>
+              <tr><td><code>threads</code></td><td>Training worker count, defaulting to 1.</td></tr>
+              <tr><td><code>numSamples</code></td><td>Requested sample count. Use 0 for the native default.</td></tr>
+              <tr><td><code>paretoFrontier</code></td><td>Request candidates offering different speed/size tradeoffs.</td></tr>
+              <tr><td><code>maxNumCandidates</code></td><td>Limit on returned candidates in upstream order. Use 0 for the native default.</td></tr>
+              <tr><td><code>formatVersion</code></td><td>Use 0 for the native default or 24 for OpenZL 0.2.0 readers.</td></tr>
+              <tr><td><code>dictionaryTraining</code></td><td>Enable dictionary training with a supporting profile such as <code>zstd</code>. Defaults to false.</td></tr>
+            </tbody>
+          </table>
+          <p><code>train</code> and <code>trainFromDirectory</code> return
+            self-contained graphs as <code>byte[][]</code>. Use
+            <code>trainCandidates</code> when you need to keep a dictionary
+            bundle with the graph.</p>
+        </section>
 
-    <section id="dictionaries">
-      <h2>Train, save and reload dictionary bundles</h2>
-      <p>Use samples representative of the data you will compress. Persist the
-        profile name, graph and bundle together. A separate reader needs the
-        matching bundle to decode dictionary-backed frames.</p>
-      <pre><code id="example-dictionary" class="language-java">import io.github.hybledav.*;
+        <section id="dictionaries">
+          <h2>Train, save and reload dictionary bundles</h2>
+          <p>Use samples representative of the data you will compress. Persist the
+            profile name, graph and bundle together. A separate reader needs the
+            matching bundle to decode dictionary-backed frames.</p>
+          <pre tabindex="0"><code id="example-dictionary" class="language-java">import io.github.hybledav.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -541,7 +597,7 @@ TrainedCompressor[] candidates =
 if (candidates.length == 0) throw new IllegalStateException("No trained candidates");
 TrainedCompressor candidate = candidates[0];
 
-// Save the profile name, graph AND bundle together.
+// Save the profile name, graph and bundle together.
 Path model = Files.createDirectories(Path.of("model"));
 Files.writeString(model.resolve("profile.txt"), candidate.profileName());
 Files.write(model.resolve("graph.bin"), candidate.serializedCompressor());
@@ -561,25 +617,25 @@ try (OpenZLCompressor writer = new OpenZLCompressor();
         throw new IllegalStateException("Dictionary round trip failed");
     }
 }</code></pre>
-      <p><code>TrainedCompressor</code> is immutable and can be shared across
-        independent compressor instances. <code>reset()</code> retains a
-        loaded graph and bundle; <code>close()</code> releases their state.
-        <code>setDictionaryBundle(new byte[0])</code> clears the decoding bundle.</p>
-      <p>Dictionary-backed frames require format 25 or newer. Use
-        self-contained training with <code>dictionaryTraining = false</code>
-        for format 24. Published <code>0.3.0-1</code> requires self-contained
-        Protobuf training; <a href="#unreleased-interfaces">0.3.0-2 adds Protobuf
-        dictionary candidates and conversion</a>.</p>
-    </section>
+          <p><code>TrainedCompressor</code> is immutable and can be shared across
+            independent compressor instances. <code>reset()</code> retains a
+            loaded graph and bundle. <code>close()</code> releases their state.
+            <code>setDictionaryBundle(new byte[0])</code> clears the decoding bundle.</p>
+          <p>Dictionary-backed frames require format 25 or newer. Use
+            self-contained training with <code>dictionaryTraining = false</code>
+            for format 24. For dictionary-aware Protobuf conversion, train with
+            <code>OpenZLProtobuf.trainCandidates</code> and keep the graph and bundle together.
+            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></p>
+        </section>
 
-    <section id="saved-graphs">
-      <h2>Brute-force selection and saved graphs</h2>
-      <p><code>configureBruteForce</code> tries the supplied graphs for each
-        input and selects the smallest encoding. This spends extra compression
-        work to improve size. Save its binary configuration with
-        <code>serializeCompressor()</code> and reload it using
-        <code>configureTrained</code>.</p>
-      <pre><code id="example-brute" class="language-java">import io.github.hybledav.*;
+        <section id="saved-graphs">
+          <h2>Brute-force selection and saved graphs</h2>
+          <p><code>configureBruteForce</code> tries the supplied graphs for each
+            input and selects the smallest encoding. This spends extra compression
+            work to improve size. Save its binary configuration with
+            <code>serializeCompressor()</code> and reload it using
+            <code>configureTrained</code>.</p>
+          <pre tabindex="0"><code id="example-brute" class="language-java">import io.github.hybledav.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 
@@ -595,21 +651,23 @@ try (OpenZLCompressor writer = new OpenZLCompressor()) {
 }
 try (OpenZLCompressor restored = new OpenZLCompressor()) {
     restored.configureTrained(new TrainedCompressor("serial", graph, new byte[0]));
-    if (!Arrays.equals(payload, restored.decompress(frame))) {
+    byte[] restoredFrame = restored.compress(payload);
+    if (!Arrays.equals(payload, restored.decompress(restoredFrame))
+            || !Arrays.equals(payload, restored.decompress(frame))) {
         throw new IllegalStateException("Restored graph round trip failed");
     }
 }</code></pre>
-      <p>This example uses the <code>serial</code> profile to restore a byte
-        graph without a dictionary. For a trained dictionary candidate,
-        preserve its original profile name and bundle instead.</p>
-    </section>
+          <p>This example uses the <code>serial</code> profile to restore a byte
+            graph without a dictionary. For a trained dictionary candidate,
+            preserve its original profile name and bundle instead.</p>
+        </section>
 
-    <section id="compatibility">
-      <h2>Upgrading from OpenZL 0.2.0</h2>
-      <p>Install matching base and platform artifacts, for example
-        <code>0.3.0-1</code> for both. OpenZL 0.3.0 reads frames from 0.2.0.
-        Its new default format 27 requires a newer reader.</p>
-      <pre><code id="example-compatibility" class="language-java">import io.github.hybledav.*;
+        <section id="compatibility">
+          <h2>Frame compatibility</h2>
+          <p>The upstream OpenZL 0.3.0 engine reads frames from OpenZL 0.2.0.
+            Its default format 27 requires a newer reader. Select format 24
+            when writing for an application using the OpenZL 0.2.0 engine.</p>
+          <pre tabindex="0"><code id="example-compatibility" class="language-java">import io.github.hybledav.*;
 import java.nio.charset.StandardCharsets;
 
 byte[] payload = "data for an OpenZL 0.2.0 reader"
@@ -622,34 +680,28 @@ try (OpenZLCompressor writer = new OpenZLCompressor()) {
     }
     writer.setFormatVersion(0); // Restore the native default: 27.
 }</code></pre>
-      <ul>
-        <li><strong>Compressed frames:</strong> select format 24 when writing
-          for a 0.2.0 reader, using a graph that supports it. Features such as
-          dictionary bundles require a newer format.</li>
-        <li><strong>Saved compressor graphs:</strong> these have separate
-          compatibility rules. Numeric graphs serialized by 0.3.0 require
-          0.3.0 even if their frames target format 24.</li>
-        <li><strong>Training:</strong> set <code>TrainOptions.formatVersion = 24</code>
-          before training for older readers. Legacy Protobuf output requires
-          explicitly trained format-24 graphs passed to the conversion overload
-          accepting a trained compressor. Automatic Protobuf conversion defaults
-          to format 27.</li>
-        <li><strong>API scope:</strong> custom materializer registration and
-          zero-copy multi-input compression remain outside this Java API.
-          Wrapper 0.3.0-2 adds typed multi-input snapshots, native
-          diagnostics, typed options, LZ controls, the optional codec-output cache
-          and Protobuf dictionary support.</li>
-      </ul>
-      <p>See the <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/OPENZL_0_3_PORT.md">port review</a>
-        and <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/VALIDATION_0_3_0_1.md">release validation record</a>
-        for feature coverage and testing.</p>
-    </section>
+          <ul>
+            <li>Write format 24 with a graph that supports it for readers on
+              OpenZL 0.2.0. Dictionary bundles require a newer frame format.</li>
+            <li>Numeric graphs serialized by OpenZL 0.3.0 require OpenZL 0.3.0
+              even if their encoded frames target format 24.</li>
+            <li>Set <code>TrainOptions.formatVersion = 24</code> before training
+              for older readers. Pass the resulting graph to the Protobuf
+              conversion overload that accepts a trained compressor.
+              Automatic Protobuf conversion defaults to format 27.</li>
+          </ul>
+          <p id="unreleased-interfaces">The API reference covers typed inputs,
+            compressor options and dictionary providers.
+            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></p>
+        </section>
+      </main>
+    </div>
 
     <footer>
-      OpenZL JNI is released under the BSD-3-Clause license. Source code:
-      <a href="https://github.com/hybledav/openzl-jni">github.com/hybledav/openzl-jni</a> —
-      documentation mirrored in the <a href="https://github.com/hybledav/openzl-jni/blob/main/README.md">project README</a>.
+      OpenZL JNI is distributed under the
+      <a href="https://github.com/hybledav/openzl-jni/blob/main/LICENSE">BSD 3-Clause license</a>.
+      <a href="https://github.com/hybledav/openzl-jni/blob/main/README.md">Project README</a>
     </footer>
-  </main>
+  </div>
 </body>
 </html>

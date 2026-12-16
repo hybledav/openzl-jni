@@ -57,7 +57,7 @@ access denied:
   sources and the dependency inventory are unchanged by these fixes.
 
 No JNI checking diagnostics or sanitizer findings were observed. The existing
-[sanitizer limits](JAVA_25.md) apply. macOS and Windows remain untested locally.
+[sanitizer limits](JAVA_25_VALIDATION.md) apply. macOS and Windows remain untested locally.
 These fixes are published in `0.3.0-2`. No coverage gate was added. See the
 [completed cross-platform release validation](VALIDATION_0_3_0_2.md).
 

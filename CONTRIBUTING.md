@@ -7,14 +7,13 @@ we look for during review.
 
 ## Getting Started
 
-- Fork the repository and create a feature branch from `dev`.
-- Keep each branch focused on a single change set; open separate pull requests
-  for unrelated fixes.
-- Sync with upstream `dev` before you start to avoid unnecessary merge work.
+- Fork the repository and create a feature branch from `main`.
+- Use separate pull requests for unrelated fixes.
 
 ## Development Workflow
 
-Native and Java code live side by side; validating both parts is encouraged.
+The native library builds with CMake. Package it with Maven and run the Java
+tests from the repository root.
 
 ```bash
 # build the native library
@@ -24,13 +23,13 @@ cmake --build cmake_build --target openzl_jni
 # refresh the bundled shared object and run the Maven build
 mkdir -p JNI/openzl-jni/src/main/resources/lib/linux_amd64
 cp cmake_build/cli/libopenzl_jni.so JNI/openzl-jni/src/main/resources/lib/linux_amd64/
-mvn -pl JNI/openzl-jni -am clean package
+mvn -f JNI/pom.xml -pl openzl-jni -am clean verify
 ```
 
 - Prefer incremental rebuilds (`cmake --build cmake_build --target openzl_jni`)
   while iterating; copy the `.so` into the resources directory when you need to
   exercise Java tests.
-- Java unit and integration tests run with `mvn -pl JNI/openzl-jni -am test`.
+- Java unit and integration tests run with `mvn -f JNI/pom.xml -pl openzl-jni -am test`.
 - Add or update tests whenever behaviour changes; large features without test
   coverage are unlikely to be merged.
 
@@ -45,10 +44,9 @@ mvn -pl JNI/openzl-jni -am clean package
 
 ## Submitting a Pull Request
 
-- Rebase on the latest `dev` and ensure `mvn -pl JNI/openzl-jni -am verify`
-  passes before opening the pull request.
-- Fill out the pull request template, reference any related issues, and call out
-  anything that needs special attention (e.g. platform-specific behaviour).
+- Bring your branch up to date with `main` and run the checks above before
+  opening a pull request.
+- Reference related issues and describe any platform-specific behaviour.
 - Expect to engage in review. Address feedback through follow-up commits or
   comment threads; avoid force-pushing unless you are asked to tidy history.
 
@@ -63,18 +61,23 @@ mvn -pl JNI/openzl-jni -am clean package
 ## License
 
 By submitting a contribution, you agree that it will be licensed under the
-BSD-3-Clause license found in `LICENSE`.*** End Patch
+BSD 3-Clause license in [LICENSE](LICENSE).
 
 ## Publishing a release
 
-Set the release in `cmake/release-version.txt` as `<openzl-version>-<release-number>`.
-CMake fetches the OpenZL version named in that file. Start the release number
-at 1 for each OpenZL version, then increment it for each JNI release with the
-same OpenZL version. For example, `0.2.0-1` is followed by `0.2.0-2` for a JNI
-update or `0.3.0-1` for the first release with OpenZL 0.3.0.
+Set the JNI version in `cmake/release-version.txt` using
+`<openzl-version>-<release-number>`. CMake uses the first part to select the
+upstream OpenZL source. Start the release number at 1 for each upstream version
+and increment it for subsequent JNI releases against that version.
 
-Run the CI workflow manually from the release commit. It checks the release
-number against Maven Central and stages the artifacts for approval in Sonatype.
+Use the version’s release branch for CI previews. These artifacts keep native
+debug symbols. When ready to stage a release, run the CI workflow manually on
+the approved release commit with `stage_release` enabled. CI checks the release
+number against Maven Central, strips and tests copies of the native libraries,
+then signs and stages the packages for approval in Sonatype.
+
+After Maven Central serves the new package, update the public changelog, Maven
+examples, and documentation against the published API.
 
 Before publishing, CI verifies the dependency license inventory and the finished
 base, source, Javadoc and platform archives. Windows runtime notices come from
