@@ -15,8 +15,6 @@
 #include <vector>
 
 namespace {
-// Every Java array is copied before calling OpenZL. Native backing is aligned even for
-// numeric streams created from an unaligned direct-buffer slice on the Java side.
 struct PendingJavaException {};
 void checkJava(JNIEnv* env) { if (env->ExceptionCheck()) throw PendingJavaException{}; }
 
@@ -74,10 +72,8 @@ jbyteArray byteArray(JNIEnv* env, const void* ptr, size_t size) {
     checkJava(env);
     return result;
 }
-}
-
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressInputsNative(
-        JNIEnv* env, jobject self, jobjectArray descriptors)
+jbyteArray compressInputs(JNIEnv* env, jobject self, jobjectArray descriptors,
+                          bool hasDirectInputs)
 {
     auto* state = getState(env, self);
     if (!state) return nullptr;
@@ -87,9 +83,15 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         const auto widthField = env->GetFieldID(cls.value, "width", "I"); checkJava(env);
         const auto dataField = env->GetFieldID(cls.value, "data", "[B"); checkJava(env);
         const auto lensField = env->GetFieldID(cls.value, "lengths", "[I"); checkJava(env);
+        jfieldID directDataField = nullptr;
+        if (hasDirectInputs) {
+            directDataField = env->GetFieldID(cls.value, "directData", "Ljava/nio/ByteBuffer;");
+            checkJava(env);
+        }
         const jsize count = env->GetArrayLength(descriptors);
         std::vector<std::vector<uint64_t>> storage(static_cast<size_t>(count));
         std::vector<std::vector<uint32_t>> lengths(static_cast<size_t>(count));
+        const uint64_t emptyInput = 0;
         std::vector<openzl::Input> inputs;
         inputs.reserve(count);
         for (jsize i = 0; i < count; ++i) {
@@ -97,11 +99,26 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
             const jint type = env->GetIntField(descriptor.value, typeField); checkJava(env);
             const jint width = env->GetIntField(descriptor.value, widthField); checkJava(env);
             Local<jbyteArray> data(env, static_cast<jbyteArray>(env->GetObjectField(descriptor.value, dataField)));
-            const size_t size = static_cast<size_t>(env->GetArrayLength(data.value));
-            storage[i].resize(size / sizeof(uint64_t) + 1);
-            if (size) env->GetByteArrayRegion(data.value, 0, javaSize(size), reinterpret_cast<jbyte*>(storage[i].data()));
-            checkJava(env);
-            auto* ptr = storage[i].data();
+            size_t size;
+            const void* ptr;
+            if (data.value) {
+                size = static_cast<size_t>(env->GetArrayLength(data.value));
+                storage[i].resize(size / sizeof(uint64_t) + 1);
+                if (size) env->GetByteArrayRegion(data.value, 0, javaSize(size), reinterpret_cast<jbyte*>(storage[i].data()));
+                checkJava(env);
+                ptr = storage[i].data();
+            } else {
+                if (!directDataField) throw std::invalid_argument("Missing array input");
+                // The descriptors array keeps each slice and its backing memory reachable until compression returns.
+                Local<jobject> buffer(env, env->GetObjectField(descriptor.value, directDataField));
+                const jlong capacity = env->GetDirectBufferCapacity(buffer.value);
+                checkJava(env);
+                if (capacity < 0) throw std::invalid_argument("Cannot access direct input buffer");
+                size = static_cast<size_t>(capacity);
+                ptr = size ? env->GetDirectBufferAddress(buffer.value) : &emptyInput;
+                checkJava(env);
+                if (!ptr) throw std::invalid_argument("Cannot access direct input buffer");
+            }
             switch (type) {
                 case 0: inputs.push_back(openzl::Input::refSerial(ptr, size)); break;
                 case 1: inputs.push_back(openzl::Input::refStruct(ptr, width, size / width)); break;
@@ -122,6 +139,19 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         const auto output = openzl::CCtxRef(state->cctx).compress(inputs);
         return byteArray(env, output.data(), output.size());
     } catch (...) { translate(env, "compressInputs"); return nullptr; }
+}
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressInputsNative(
+        JNIEnv* env, jobject self, jobjectArray descriptors)
+{
+    return compressInputs(env, self, descriptors, false);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressBorrowedInputsNative(
+        JNIEnv* env, jobject self, jobjectArray descriptors)
+{
+    return compressInputs(env, self, descriptors, true);
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_decompressOutputsNative(

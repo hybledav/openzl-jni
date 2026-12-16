@@ -44,9 +44,9 @@ std::string copyJavaString(JNIEnv* env, jstring value)
     if (!value) throw std::invalid_argument("String is required");
     const char* chars = env->GetStringUTFChars(value, nullptr);
     if (!chars) return {};
-    std::string result(chars);
-    env->ReleaseStringUTFChars(value, chars);
-    return result;
+    const auto release = [env, value](const char* ptr) { env->ReleaseStringUTFChars(value, ptr); };
+    const std::unique_ptr<const char, decltype(release)> view(chars, release);
+    return std::string(view.get());
 }
 
 openzl::cli::ProfileArgs makeProfileArgs(
@@ -842,9 +842,28 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     }
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNative(JNIEnv* env,
-        jclass,
+namespace {
+
+void throwSddlDiagnostic(JNIEnv* env, jstring sourceName,
+                         const openzl::sddl::CompilerException& diagnostic)
+{
+    // pos_str() uses the stored coordinates and the caller-owned name. The compiler's Source object is gone.
+    const auto location = diagnostic.loc().pos_str();
+    jclass cls = env->FindClass("io/github/hybledav/OpenZLSddlException");
+    if (!cls) return;
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    if (!ctor) return;
+    jstring message = env->NewStringUTF(diagnostic.what());
+    if (!message) return;
+    jstring range = env->NewStringUTF(location.c_str());
+    if (!range) return;
+    auto error = static_cast<jthrowable>(env->NewObject(cls, ctor, message, sourceName, range));
+    if (error) env->Throw(error);
+}
+
+jbyteArray compileSddl(JNIEnv* env,
         jstring source,
+        jstring sourceName,
         jboolean includeDebugInfo,
         jint verbosity)
 {
@@ -853,14 +872,16 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compi
         return nullptr;
     }
 
-    const char* sourceChars = env->GetStringUTFChars(source, nullptr);
-    if (sourceChars == nullptr) {
-        throwNew(env, JniRefs().outOfMemoryError, "Unable to read source");
-        return nullptr;
-    }
-
     std::string compiled;
     try {
+        const auto sourceText = copyJavaString(env, source);
+        if (env->ExceptionCheck()) return nullptr;
+        if (!sourceName) {
+            sourceName = env->NewStringUTF("<jni>");
+            if (!sourceName) return nullptr;
+        }
+        const auto filename = copyJavaString(env, sourceName);
+        if (env->ExceptionCheck()) return nullptr;
         openzl::sddl::Compiler::Options options;
         if (!includeDebugInfo) {
             options.with_no_debug_info();
@@ -869,18 +890,19 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compi
             options.with_verbosity(static_cast<int>(verbosity));
         }
         openzl::sddl::Compiler compiler{ std::move(options) };
-        compiled = compiler.compile(sourceChars, "<jni>");
-    } catch (const openzl::sddl::CompilerException& ex) {
-        env->ReleaseStringUTFChars(source, sourceChars);
-        throwIllegalArgument(env, ex.what());
+        try {
+            compiled = compiler.compile(sourceText, filename);
+        } catch (const openzl::sddl::CompilerException& ex) {
+            throwSddlDiagnostic(env, sourceName, ex);
+            return nullptr;
+        }
+    } catch (const std::bad_alloc&) {
+        throwNew(env, JniRefs().outOfMemoryError, "Native allocation failed");
         return nullptr;
     } catch (const std::exception& ex) {
-        env->ReleaseStringUTFChars(source, sourceChars);
         throwIllegalState(env, ex.what());
         return nullptr;
     }
-
-    env->ReleaseStringUTFChars(source, sourceChars);
 
     if (compiled.empty()) {
         throwIllegalState(env, "Compiler returned empty result");
@@ -898,6 +920,20 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compi
             static_cast<jsize>(compiled.size()),
             reinterpret_cast<const jbyte*>(compiled.data()));
     return result;
+}
+
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNative(JNIEnv* env,
+        jclass, jstring source, jboolean includeDebugInfo, jint verbosity)
+{
+    return compileSddl(env, source, nullptr, includeDebugInfo, verbosity);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNamedNative(JNIEnv* env,
+        jclass, jstring source, jstring sourceName, jboolean includeDebugInfo, jint verbosity)
+{
+    return compileSddl(env, source, sourceName, includeDebugInfo, verbosity);
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)

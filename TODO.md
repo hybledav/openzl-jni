@@ -4,7 +4,7 @@
 - [x] Byte-array compression/decompression via `OpenZLCompressor`
 - [x] Direct `ByteBuffer` compression/decompression with `OpenZLBufferManager`
 - [x] Compression bound helper `OpenZLCompressor.maxCompressedSize`
-- [ ] Streaming or chunked typed references - (waiting for upstream [#128](https://github.com/facebook/openzl/issues/128))
+- [ ] Incremental streaming within one frame, waiting for upstream [#1073](https://github.com/meta/openzl/issues/1073)
 
 ## Configuration & introspection
 - [x] Graph selection through `OpenZLGraph`
@@ -12,7 +12,8 @@
 - [x] Frame metadata inspection via `OpenZLCompressionInfo`
 - [x] Compression-level get/set with `OpenZLCompressionLevel`
 - [x] Frame format version get/set, including format 24 for OpenZL 0.2.0 readers
-- [ ] Broader parameter management (custom parameters)
+- [x] Typed options for global compression and decompression parameters
+- [ ] Expose graph-local and codec-local parameters when registering graphs and nodes
 
 ## Profiles & higher-level graphs
 - [x] Pre-built profiles exposed through `OpenZLProfile`
@@ -26,7 +27,7 @@
 - [x] Dictionary bundle support in the Protobuf-specific conversion/training API
 - [x] Optional codec output cache control
 - [x] Lazy Java dictionary-bundle provider with frame bundle-ID lookup
-- [x] Typed compression/decompression options, including checksums and codec fusion
+- [x] Codec fusion control
 - [x] Advanced LZ parameters and strategy selection
 - [x] Native error codes/context and warning snapshots for typed operations
 
@@ -35,7 +36,7 @@
 - [x] Configuring compiled SDDL programs (`configureSddl`)
 - [x] Compression-level interplay with SDDL (tested)
 - [x] Structured Protobuf compression and decoding using registered descriptors
-- [ ] Richer SDDL compiler diagnostics surfaced to Java
+- [x] SDDL compiler diagnostics with source names, ranges and excerpts
 
 ## Typed/numeric helpers
 - [x] Mixed typed multi-input frames and typed outputs (snapshot arrays/buffers)
@@ -45,7 +46,7 @@
 - [x] Off-heap buffer pooling (`OpenZLBufferManager`)
 - [x] Direct-buffer compressor convenience (`compress(src, buffers)` variants)
 - [x] Data arena support (wrapping `ZL_CCtx_setDataArena` etc.)
-- [ ] Zero-copy multi-input support
+- [x] Borrow direct input buffers for synchronous typed multi-input compression
 
 ## Build & packaging
 - [x] Cross-platform native classifiers via CI
