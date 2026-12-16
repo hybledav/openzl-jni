@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -61,19 +62,22 @@ class StructuredProtoCompressor {
 std::string decompressStructuredProto(
         const std::string& compressed,
         google::protobuf::Message& message,
-        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()),
+        std::optional<size_t> maxReconstructionBytes = std::nullopt);
 
 void decompressStructuredProtoTo(
         const std::string& compressed,
         google::protobuf::Message& message,
         std::string& proto,
-        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()),
+        std::optional<size_t> maxReconstructionBytes = std::nullopt);
 
 void reconstructStructuredProtoTo(
         const std::vector<openzl::Output>& outputs,
         google::protobuf::Message& message,
         std::string& proto,
-        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()),
+        std::optional<size_t> maxReconstructionBytes = std::nullopt);
 
 struct StructuredProtoTrainingOptions {
     int maxTimeSecs = 0;

@@ -31,6 +31,11 @@ constexpr int kMaxCanonicalDepth = 64;
 constexpr size_t kDelimitedPrefix = 5;
 constexpr size_t kMaxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max());
 
+class ProvisionalWireOverflow : public std::length_error {
+public:
+    ProvisionalWireOverflow() : std::length_error("Decoded protobuf exceeds the wire size limit") {}
+};
+
 inline void checkSerializedSize(size_t bytes, size_t limit)
 {
     if (bytes > limit) {
@@ -171,7 +176,7 @@ inline void checkWireGrowth(const WireBuffer& output, size_t additionalBytes)
     // An in-progress message can temporarily hold one untrimmed prefix per level.
     const size_t limit = output.temporaryLimit();
     if (output.size() > limit || additionalBytes > limit - output.size()) {
-        throw std::length_error("Decoded protobuf exceeds the wire size limit");
+        throw ProvisionalWireOverflow();
     }
 }
 
