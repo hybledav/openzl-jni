@@ -64,6 +64,42 @@ class TestAdvancedInterfaces {
         assertThrows(IllegalStateException.class,out[0]::doubles);
         assertThrows(IllegalStateException.class,out[0]::stringLengths);
     }
+    @Test
+    void scopedStreamsReadAnExactSliceAndReleaseTheWorkspace() {
+        byte[] frame;
+        try (var compressor = new OpenZLCompressor(OpenZLGraph.GENERIC)) {
+            frame = compressor.compressInputs(TypedInput.strings(new byte[]{1, 2, 3}, new int[]{1, 2}));
+        }
+        byte[] scratch = Arrays.copyOf(frame, frame.length + 16);
+        Arrays.fill(scratch, frame.length, scratch.length, (byte) 99);
+        var workspace = new OpenZLDecodedStreams.Workspace(128);
+        var escaped = OpenZLDecodedStreams.visit(scratch, frame.length, workspace, 0, decoded -> {
+            assertEquals(43, decoded.packedSize());
+            var bytes = ByteBuffer.wrap(decoded.packedBytes()).order(ByteOrder.LITTLE_ENDIAN);
+            assertEquals(1, bytes.getInt(0));
+            assertEquals(3, bytes.getInt(4));
+            assertEquals(2, bytes.getInt(12));
+            assertEquals(3, bytes.getInt(24));
+            assertEquals(8, bytes.getInt(28));
+            assertArrayEquals(new byte[]{1, 2, 3}, Arrays.copyOfRange(bytes.array(), 32, 35));
+            assertEquals(2, bytes.order(ByteOrder.nativeOrder()).getInt(39));
+            assertThrows(IllegalArgumentException.class,
+                    () -> OpenZLDecodedStreams.visit(frame, workspace, 0, ignored -> null));
+            return decoded;
+        });
+        assertNotNull(escaped);
+        assertThrows(IllegalStateException.class, escaped::packedSize);
+        assertThrows(IllegalStateException.class, () -> OpenZLDecodedStreams.visit(frame, workspace, 0, decoded -> {
+            throw new IllegalStateException("visitor failure");
+        }));
+        assertEquals(43, OpenZLDecodedStreams.<Integer, RuntimeException>visit(
+                frame, workspace, 0, OpenZLDecodedStreams.Frame::packedSize));
+        assertNull(OpenZLDecodedStreams.visit(frame, new OpenZLDecodedStreams.Workspace(4), 0, decoded -> {
+            fail("An undersized workspace should decline before opening a frame");
+            return null;
+        }));
+    }
+
     @Test void bufferSlicesAndEmptyStreams() {
         ByteBuffer direct = ByteBuffer.allocateDirect(20).order(ByteOrder.nativeOrder());
         direct.position(1); direct.putInt(42).putInt(-7); direct.limit(9).position(1);

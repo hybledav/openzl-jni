@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -112,7 +113,50 @@ inline bool supportsCanonicalEmission(const Descriptor& descriptor)
     return recent.supported;
 }
 
-inline void checkWireGrowth(const std::string& output, size_t additionalBytes)
+class WireBuffer {
+public:
+    explicit WireBuffer(std::string& storage) : storage_(storage), size_(storage.size()) {}
+    ~WireBuffer() { storage_.resize(size_); }
+
+    WireBuffer(const WireBuffer&) = delete;
+    WireBuffer& operator=(const WireBuffer&) = delete;
+
+    size_t size() const { return size_; }
+    char* data() { return storage_.data(); }
+    char operator[](size_t index) const { return storage_[index]; }
+
+    void resize(size_t size)
+    {
+        if (size > storage_.size()) {
+            constexpr size_t limit = kMaxWireBytes + kDelimitedPrefix * kMaxCanonicalDepth;
+            size_t recent = storage_.size();
+            size_t growth = std::min(limit, recent + std::max<size_t>(recent / 2, 1024));
+            const auto reserved = std::min(limit, storage_.capacity());
+            storage_.resize(std::max({size, growth, reserved}));
+        }
+        size_ = size;
+    }
+
+    void append(std::string_view bytes)
+    {
+        const auto start = size_;
+        resize(start + bytes.size());
+        std::memcpy(data() + start, bytes.data(), bytes.size());
+    }
+
+    void push_back(char byte)
+    {
+        const auto start = size_;
+        resize(start + 1);
+        data()[start] = byte;
+    }
+
+private:
+    std::string& storage_;
+    size_t size_;
+};
+
+inline void checkWireGrowth(const WireBuffer& output, size_t additionalBytes)
 {
     // An in-progress message can temporarily hold one untrimmed prefix per level.
     constexpr size_t limit = kMaxWireBytes + kDelimitedPrefix * kMaxCanonicalDepth;
@@ -121,23 +165,28 @@ inline void checkWireGrowth(const std::string& output, size_t additionalBytes)
     }
 }
 
-inline void appendWireBytes(std::string& output, std::string_view bytes)
+inline void appendWireBytes(WireBuffer& output, std::string_view bytes)
 {
     checkWireGrowth(output, bytes.size());
     if (!bytes.empty()) {
-        output.append(bytes.data(), bytes.size());
+        output.append(bytes);
     }
 }
 
-inline void appendVarint(std::string& output, uint64_t value)
+inline void appendVarint(WireBuffer& output, uint64_t value)
 {
+    if (value < 128) {
+        checkWireGrowth(output, 1);
+        output.push_back(static_cast<char>(value));
+        return;
+    }
     uint8_t bytes[10];
     auto* end = google::protobuf::io::CodedOutputStream::WriteVarint64ToArray(value, bytes);
     appendWireBytes(output, {reinterpret_cast<const char*>(bytes), static_cast<size_t>(end - bytes)});
 }
 
 template <typename Reader, typename Write>
-bool appendDelimited(Reader& reader, std::string& output, Write&& payload)
+bool appendDelimited(Reader& reader, WireBuffer& output, Write&& payload)
 {
     const size_t start = output.size();
     checkWireGrowth(output, kDelimitedPrefix);
@@ -184,7 +233,7 @@ Number readNumber(Reader& reader, Cursor& cursor)
 }
 
 template <typename Reader, typename Cursor>
-void appendValue(Reader& reader, const Field& field, Cursor& cursor, std::string& output)
+void appendValue(Reader& reader, const Field& field, Cursor& cursor, WireBuffer& output)
 {
     switch (field.type()) {
         case Field::TYPE_INT32:
@@ -227,8 +276,17 @@ void appendValue(Reader& reader, const Field& field, Cursor& cursor, std::string
 }
 
 template <typename Reader>
-bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output,
-                  bool root = true)
+struct FieldLookup {
+    const Field* descriptor = nullptr;
+    typename Reader::Cursor* cursor = nullptr;
+};
+
+template <typename Reader>
+using FieldLookups = std::array<FieldLookup<Reader>, 16>;
+
+template <typename Reader>
+bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, WireBuffer& output,
+                  bool root, FieldLookups<Reader>* siblings = nullptr)
 {
     uint32_t prior = 0;
     uint64_t oneofs = 0;
@@ -241,7 +299,12 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             break;
         }
         const auto id = reader.readFieldId();
-        const auto* field = descriptor.FindFieldByNumber(static_cast<int>(id));
+        FieldLookup<Reader> uncached;
+        auto& lookup = siblings != nullptr && id > 0 && id <= siblings->size() ? (*siblings)[id - 1] : uncached;
+        if (lookup.descriptor == nullptr) {
+            lookup.descriptor = descriptor.FindFieldByNumber(static_cast<int>(id));
+        }
+        const auto* field = lookup.descriptor;
         if (field == nullptr) {
             reader.reject("Unknown field id in structured protobuf payload");
         }
@@ -265,11 +328,14 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             reader.expectChildren(count);
             const auto nestedPath = reader.childPath(path, id);
             const auto tag = (id << 3) | Format::WIRETYPE_LENGTH_DELIMITED;
+            std::optional<FieldLookups<Reader>> childLookups;
+            if (count > 1) childLookups.emplace();
             for (uint32_t i = 0; i < count; ++i) {
                 reader.expectChild();
                 appendVarint(output, tag);
                 if (!appendDelimited(reader, output, [&] {
-                        return writeMessage(*field->message_type(), reader, nestedPath, output, false);
+                        return writeMessage(*field->message_type(), reader, nestedPath, output, false,
+                                            childLookups ? &*childLookups : nullptr);
                     })) {
                     return false;
                 }
@@ -277,7 +343,8 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
             continue;
         }
 
-        auto& cursor = reader.value(*field, path);
+        if (lookup.cursor == nullptr) lookup.cursor = &reader.value(*field, path);
+        auto& cursor = *lookup.cursor;
         const uint32_t count = field->is_repeated() ? reader.readLength() : 1;
         const auto width = fixedWidth(field->type());
         if (field->is_packed()) {
@@ -325,6 +392,13 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, s
     }
     reader.finishMessage(terminated, root);
     return !mapEntry || prior == 2;
+}
+
+template <typename Reader>
+bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output)
+{
+    WireBuffer pending(output);
+    return writeMessage(descriptor, reader, path, pending, true);
 }
 
 } // namespace

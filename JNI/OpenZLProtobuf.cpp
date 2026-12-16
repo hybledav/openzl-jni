@@ -1,5 +1,6 @@
 #include "OpenZLProtobuf.h"
 #include "OpenZLNativeSupport.h"
+#include "OpenZLTypedFrame.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1530,6 +1531,30 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 
     return decompressStructuredPayload(env, payload, typeName);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructStructuredNative(
+        JNIEnv* env,
+        jclass,
+        jlong address,
+        jstring messageType)
+{
+    auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) return nullptr;
+    if (!DescriptorRegistry::instance().hasType(typeName)) {
+        throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
+        return nullptr;
+    }
+    try {
+        const auto* frame = reinterpret_cast<const openzl::jni::TypedFrame*>(address);
+        auto& message = reusableMessage(typeName);
+        std::string proto;
+        openzl::protobuf::reconstructStructuredProtoTo(frame->outputs, message, proto);
+        return makeByteArray(env, proto);
+    } catch (const std::exception& ex) {
+        throwIllegalState(env, ex.what());
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredToArrayNative(
