@@ -8,6 +8,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * Reusable field-stream input for the OpenZL Protobuf codec. Control streams preserve protobuf structure while
@@ -256,6 +257,9 @@ public final class OpenZLStructuredProtoInputs {
 
     /** Starts a repeated message with scalar fields identified by column index. */
     public void beginRepeatedScalarMessage(int fieldNumber, int rows, int columns) {
+        if (columns < 0) {
+            throw new IllegalArgumentException("Scalar column count must be nonnegative");
+        }
         writeRepeatedMessageHeader(fieldNumber, rows);
         clearScalarColumns();
         if (scalarColumns.length < columns) {
@@ -332,6 +336,7 @@ public final class OpenZLStructuredProtoInputs {
     }
 
     private FieldStream scalarColumn(int column, int fieldTag, ValueKind kind) {
+        Objects.checkIndex(column, scalarColumnCount);
         FieldStream stream = scalarColumns[column];
         if (stream == null || stream.tag != fieldTag || stream.kind != kind.code) {
             stream = fieldStream(fieldTag, kind);

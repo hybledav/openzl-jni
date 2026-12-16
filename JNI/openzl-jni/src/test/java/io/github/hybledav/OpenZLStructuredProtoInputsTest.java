@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class OpenZLStructuredProtoInputsTest {
     @Test
@@ -60,6 +61,29 @@ class OpenZLStructuredProtoInputsTest {
         for (int slot = 1; slot < fieldsOf(inputs).length; slot++) {
             assertNull(fieldsOf(inputs)[slot]);
         }
+    }
+
+    @Test
+    void rejectsScalarColumnOutsideTheActiveLayoutAfterReuse() {
+        var reused = new OpenZLStructuredProtoInputs();
+        reused.beginRepeatedScalarMessage(1, 1, 2);
+        reused.reset().beginRepeatedScalarMessage(1, 1, 1);
+        assertThrows(IndexOutOfBoundsException.class, () -> reused.writeScalarCellDouble(1, 22, 3.25));
+        reused.reset().beginRepeatedScalarMessage(1, 1, 2);
+        reused.writeScalarCellDouble(1, 22, 5.25);
+
+        var fresh = new OpenZLStructuredProtoInputs();
+        fresh.beginRepeatedScalarMessage(1, 1, 2);
+        fresh.writeScalarCellDouble(1, 22, 5.25);
+        assertArrayEquals(fresh.snapshot(), reused.snapshot());
+    }
+
+    @Test
+    void rejectsNegativeScalarColumnCountBeforeWritingControlStreams() {
+        var inputs = new OpenZLStructuredProtoInputs();
+        byte[] empty = inputs.snapshot();
+        assertThrows(IllegalArgumentException.class, () -> inputs.beginRepeatedScalarMessage(1, 1, -1));
+        assertArrayEquals(empty, inputs.snapshot());
     }
 
     private static OpenZLStructuredProtoInputs.FieldStream[] fieldsOf(OpenZLStructuredProtoInputs inputs)
