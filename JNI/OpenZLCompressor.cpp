@@ -847,17 +847,14 @@ namespace {
 void throwSddlDiagnostic(JNIEnv* env, jstring sourceName,
                          const openzl::sddl::CompilerException& diagnostic)
 {
-    // pos_str() uses the stored coordinates and the caller-owned name. The compiler's Source object is gone.
-    const auto location = diagnostic.loc().pos_str();
+    // The compiler formats and owns the diagnostic message. Its SourceLocation borrows the now-destroyed Source.
     jclass cls = env->FindClass("io/github/hybledav/OpenZLSddlException");
     if (!cls) return;
-    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+    jmethodID ctor = env->GetMethodID(cls, "<init>", "(Ljava/lang/String;Ljava/lang/String;)V");
     if (!ctor) return;
     jstring message = env->NewStringUTF(diagnostic.what());
     if (!message) return;
-    jstring range = env->NewStringUTF(location.c_str());
-    if (!range) return;
-    auto error = static_cast<jthrowable>(env->NewObject(cls, ctor, message, sourceName, range));
+    auto error = static_cast<jthrowable>(env->NewObject(cls, ctor, message, sourceName));
     if (error) env->Throw(error);
 }
 

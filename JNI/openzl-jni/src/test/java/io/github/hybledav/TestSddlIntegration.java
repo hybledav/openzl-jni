@@ -65,10 +65,11 @@ class TestSddlIntegration {
 
     @Test
     void namedCompilationReportsTheOriginalSourceRangeWithoutDebugInfo() {
+        String sourceName = "file:///C:/test/records.sddl";
         OpenZLSddlException ex = assertThrows(OpenZLSddlException.class,
-                () -> OpenZLSddl.compile("Field = Byte;\n    $", "records.sddl", false, 0));
-        assertEquals("records.sddl", ex.sourceName());
-        assertEquals("records.sddl:2:5", ex.location());
+                () -> OpenZLSddl.compile("Field = Byte;\n    $", sourceName, false, 0));
+        assertEquals(sourceName, ex.sourceName());
+        assertEquals(sourceName + ":2:5", ex.location());
         assertTrue(ex.getMessage().contains("    $"));
     }
 
