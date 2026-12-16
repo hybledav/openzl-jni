@@ -100,7 +100,8 @@ struct FieldStreams {
     }
 };
 
-bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& descriptor, std::string& output)
+bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& descriptor, std::string& output,
+                               size_t maxWireBytes = wire::kMaxWireBytes)
 {
     if (!ZL_isLittleEndian() || !wire::supportsCanonicalEmission(descriptor)) {
         return false;
@@ -124,8 +125,8 @@ bool tryWriteCanonicalProtobuf(std::string_view frame, const ProtoDescriptor& de
                 readers.readers[i].reset(std::string_view(static_cast<const char*>(stream.ptr()), size));
             }
         }
-        if (!wire::writeMessage(descriptor, readers, 0, output)) return false;
-        return output.size() <= static_cast<size_t>(std::numeric_limits<int>::max()) && readers.consumedCanonicalMessage();
+        if (!wire::writeMessage(descriptor, readers, 0, output, maxWireBytes)) return false;
+        return readers.consumedCanonicalMessage();
     } catch (const UnsupportedWireLayout&) {
         return false;
     } catch (const openzl::Exception&) {

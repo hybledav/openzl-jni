@@ -31,6 +31,13 @@ constexpr int kMaxCanonicalDepth = 64;
 constexpr size_t kDelimitedPrefix = 5;
 constexpr size_t kMaxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max());
 
+inline void checkSerializedSize(size_t bytes, size_t limit)
+{
+    if (bytes > limit) {
+        throw std::length_error("Decoded protobuf exceeds the wire size limit");
+    }
+}
+
 inline bool inspectCanonicalEligibility(const Descriptor& descriptor)
 {
     constexpr int unsupported = 0;
@@ -115,23 +122,25 @@ inline bool supportsCanonicalEmission(const Descriptor& descriptor)
 
 class WireBuffer {
 public:
-    explicit WireBuffer(std::string& storage) : storage_(storage), size_(storage.size()) {}
+    WireBuffer(std::string& storage, size_t wireLimit)
+            : storage_(storage), size_(storage.size()),
+              temporaryLimit_(wireLimit + kDelimitedPrefix * kMaxCanonicalDepth + 16) {}
     ~WireBuffer() { storage_.resize(size_); }
 
     WireBuffer(const WireBuffer&) = delete;
     WireBuffer& operator=(const WireBuffer&) = delete;
 
     size_t size() const { return size_; }
+    size_t temporaryLimit() const { return temporaryLimit_; }
     char* data() { return storage_.data(); }
     char operator[](size_t index) const { return storage_[index]; }
 
     void resize(size_t size)
     {
         if (size > storage_.size()) {
-            constexpr size_t limit = kMaxWireBytes + kDelimitedPrefix * kMaxCanonicalDepth;
             size_t recent = storage_.size();
-            size_t growth = std::min(limit, recent + std::max<size_t>(recent / 2, 1024));
-            const auto reserved = std::min(limit, storage_.capacity());
+            size_t growth = std::min(temporaryLimit_, recent + std::max<size_t>(recent / 2, 1024));
+            const auto reserved = std::min(temporaryLimit_, storage_.capacity());
             storage_.resize(std::max({size, growth, reserved}));
         }
         size_ = size;
@@ -154,12 +163,13 @@ public:
 private:
     std::string& storage_;
     size_t size_;
+    const size_t temporaryLimit_;
 };
 
 inline void checkWireGrowth(const WireBuffer& output, size_t additionalBytes)
 {
     // An in-progress message can temporarily hold one untrimmed prefix per level.
-    constexpr size_t limit = kMaxWireBytes + kDelimitedPrefix * kMaxCanonicalDepth;
+    const size_t limit = output.temporaryLimit();
     if (output.size() > limit || additionalBytes > limit - output.size()) {
         throw std::length_error("Decoded protobuf exceeds the wire size limit");
     }
@@ -395,10 +405,13 @@ bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, W
 }
 
 template <typename Reader>
-bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output)
+bool writeMessage(const Descriptor& descriptor, Reader& reader, uint32_t path, std::string& output,
+                  size_t maxWireBytes = kMaxWireBytes)
 {
-    WireBuffer pending(output);
-    return writeMessage(descriptor, reader, path, pending, true);
+    WireBuffer pending(output, maxWireBytes);
+    const bool success = writeMessage(descriptor, reader, path, pending, true);
+    if (success) checkSerializedSize(pending.size(), maxWireBytes);
+    return success;
 }
 
 } // namespace

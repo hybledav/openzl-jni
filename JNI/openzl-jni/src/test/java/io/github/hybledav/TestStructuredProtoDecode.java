@@ -24,6 +24,37 @@ class TestStructuredProtoDecode {
     private static final double NAN = Double.longBitsToDouble(0x7ff8000000000034L);
 
     @Test
+    void enforcesStreamAndProtobufLimitsForValidFrames() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        byte[] expected = DynamicMessage.newBuilder(batch)
+                .setField(batch.findFieldByNumber(2), ByteString.copyFromUtf8("record payload ".repeat(80)))
+                .build().toByteArray();
+        byte[] legacy = OpenZLProtobuf.convert(expected, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, batch);
+        assertArrayEquals(expected, OpenZLProtobuf.decompress(legacy, batch, expected.length));
+        assertThrows(IllegalStateException.class, () -> OpenZLProtobuf.decompress(legacy, batch, expected.length - 1));
+
+        for (boolean reordered : new boolean[] {false, true}) {
+            byte[] frame = OpenZLStructuredProtobuf.compress(sample(reordered), null, batch);
+            byte[] decoded = OpenZLStructuredProtobuf.decompress(frame, batch);
+            assertArrayEquals(decoded, OpenZLStructuredProtobuf.decompress(frame, batch, decoded.length));
+            assertThrows(IllegalStateException.class, () -> OpenZLStructuredProtobuf.decompress(frame, batch, decoded.length - 1));
+
+            var workspace = new OpenZLDecodedStreams.Workspace(4096);
+            int packedBytes = OpenZLDecodedStreams.visit(frame, workspace,
+                    OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                        assertArrayEquals(decoded, OpenZLStructuredProtobuf.reconstruct(opened, batch, decoded.length));
+                        assertThrows(IllegalStateException.class, () ->
+                                OpenZLStructuredProtobuf.reconstruct(opened, batch, decoded.length - 1));
+                        return opened.packedSize();
+                    });
+            assertTrue(packedBytes > 0);
+            OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes);
+            assertThrows(IllegalStateException.class, () -> OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes - 1L));
+        }
+    }
+
+    @Test
     void preservesNestedFieldsAndCanonicalizesReorderedRecords() throws Exception {
         var descriptor = testSchema();
         var batch = descriptor.findMessageTypeByName("Batch");

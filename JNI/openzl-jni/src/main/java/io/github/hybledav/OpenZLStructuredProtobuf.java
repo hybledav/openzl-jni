@@ -83,6 +83,15 @@ public final class OpenZLStructuredProtobuf {
         return proto;
     }
 
+    /** Decodes a structured frame with a limit on the serialized protobuf output. */
+    public static byte[] decompress(byte[] payload, Descriptors.Descriptor descriptor, int maxWireBytes) {
+        java.util.Objects.requireNonNull(payload, "payload");
+        java.util.Objects.requireNonNull(descriptor, "descriptor");
+        requireWireLimit(maxWireBytes);
+        OpenZLNative.load();
+        return decompressBoundedNative(payload, descriptor.getFullName(), maxWireBytes);
+    }
+
     /** Reconstructs protobuf wire bytes from outputs in an active typed visitor. */
     public static byte[] reconstruct(OpenZLDecodedStreams.Frame frame, Descriptors.Descriptor descriptor) {
         java.util.Objects.requireNonNull(frame, "frame");
@@ -92,6 +101,20 @@ public final class OpenZLStructuredProtobuf {
             throw new IllegalStateException("Native structured protobuf reconstruction failed");
         }
         return proto;
+    }
+
+    /** Reconstructs scoped outputs with a limit on the serialized protobuf output. */
+    public static byte[] reconstruct(OpenZLDecodedStreams.Frame frame, Descriptors.Descriptor descriptor, int maxWireBytes) {
+        java.util.Objects.requireNonNull(frame, "frame");
+        java.util.Objects.requireNonNull(descriptor, "descriptor");
+        requireWireLimit(maxWireBytes);
+        return reconstructBoundedNative(frame.requireOpen(), descriptor.getFullName(), maxWireBytes);
+    }
+
+    private static void requireWireLimit(int maxWireBytes) {
+        if (maxWireBytes < 0) {
+            throw new IllegalArgumentException("maxWireBytes must be non-negative");
+        }
     }
 
     /**
@@ -180,6 +203,8 @@ public final class OpenZLStructuredProtobuf {
             byte[] payload, int payloadLength, String typeName, byte[] output, int[] length);
     private static native byte[] decompressStructuredNative(byte[] payload, String typeName);
     private static native byte[] reconstructStructuredNative(long handle, String typeName);
+    private static native byte[] decompressBoundedNative(byte[] payload, String typeName, int maxWireBytes);
+    private static native byte[] reconstructBoundedNative(long handle, String typeName, int maxWireBytes);
     private static native byte[][] trainStructuredNative(byte[][] samples, int maxTimeSecs, int threads, int numSamples, boolean paretoFrontier, String typeName);
     private static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String typeName);
 }

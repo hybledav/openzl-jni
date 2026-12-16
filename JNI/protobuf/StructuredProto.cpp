@@ -823,43 +823,44 @@ std::string StructuredProtoCompressor::compressSample(const std::string& sample)
 
 std::string decompressStructuredProto(
         const std::string& compressed,
-        google::protobuf::Message& message)
+        google::protobuf::Message& message,
+        size_t maxWireBytes)
 {
     std::string proto;
-    decompressStructuredProtoTo(compressed, message, proto);
+    decompressStructuredProtoTo(compressed, message, proto, maxWireBytes);
     return proto;
 }
 
 void decompressStructuredProtoTo(
         const std::string& compressed,
         google::protobuf::Message& message,
-        std::string& proto)
+        std::string& proto,
+        size_t maxWireBytes)
 {
     // The indexed byte and string-length views are owned by this decompression context.
     DCtx dctx;
     const auto outputs = dctx.decompress(compressed);
-    reconstructStructuredProtoTo(outputs, message, proto);
+    reconstructStructuredProtoTo(outputs, message, proto, maxWireBytes);
 }
 
 void reconstructStructuredProtoTo(
         const std::vector<openzl::Output>& outputs,
         google::protobuf::Message& message,
-        std::string& proto)
+        std::string& proto,
+        size_t maxWireBytes)
 {
     auto frame = indexStructuredOutputs(outputs);
     const auto* descriptor = message.GetDescriptor();
     if (jni::wire::supportsCanonicalEmission(*descriptor)) {
         proto.clear();
         StructuredWireFrame projection(frame);
-        if (jni::wire::writeMessage(*descriptor, projection, kStructuredRootPathHash, proto)) {
-            if (proto.size() > jni::wire::kMaxWireBytes) {
-                throw std::runtime_error("Decoded protobuf exceeds the wire size limit");
-            }
+        if (jni::wire::writeMessage(*descriptor, projection, kStructuredRootPathHash, proto, maxWireBytes)) {
             return;
         }
     }
     message.Clear();
     readStructuredMessage(message, frame, kStructuredRootPathHash, true);
+    jni::wire::checkSerializedSize(message.ByteSizeLong(), maxWireBytes);
     if (!message.SerializeToString(&proto)) {
         throw std::runtime_error("Failed to serialize structured protobuf message");
     }

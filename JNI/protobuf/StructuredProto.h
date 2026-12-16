@@ -1,5 +1,7 @@
 #pragma once
 
+#include <limits>
+
 #include <cstddef>
 #include <functional>
 #include <string>
@@ -58,17 +60,20 @@ class StructuredProtoCompressor {
 // Clears its existing fields before restoring the decoded data.
 std::string decompressStructuredProto(
         const std::string& compressed,
-        google::protobuf::Message& message);
+        google::protobuf::Message& message,
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
 
 void decompressStructuredProtoTo(
         const std::string& compressed,
         google::protobuf::Message& message,
-        std::string& proto);
+        std::string& proto,
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
 
 void reconstructStructuredProtoTo(
         const std::vector<openzl::Output>& outputs,
         google::protobuf::Message& message,
-        std::string& proto);
+        std::string& proto,
+        size_t maxWireBytes = static_cast<size_t>(std::numeric_limits<int>::max()));
 
 struct StructuredProtoTrainingOptions {
     int maxTimeSecs = 0;

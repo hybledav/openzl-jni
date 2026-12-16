@@ -7,6 +7,16 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class OpenZLDecodedStreams {
     private OpenZLDecodedStreams() {}
 
+    /** Checks the declared storage for all typed outputs before decompression. */
+    public static void checkOutputLimit(byte[] compressed, long maxOutputBytes) {
+        Objects.requireNonNull(compressed, "compressed");
+        if (maxOutputBytes < 0) {
+            throw new IllegalArgumentException("maxOutputBytes must be non-negative");
+        }
+        OpenZLNative.load();
+        checkOutputLimitNative(compressed, maxOutputBytes);
+    }
+
     /** Caller-owned storage reused by one visitor at a time. */
     public static final class Workspace {
         private final byte[] bytes;
@@ -105,5 +115,6 @@ public final class OpenZLDecodedStreams {
     }
 
     private static native int openIntoNative(byte[] compressed, int length, byte[] workspace, int metadataKey, long[] handle);
+    private static native void checkOutputLimitNative(byte[] compressed, long maxOutputBytes);
     private static native void closeNative(long handle);
 }

@@ -22,6 +22,20 @@ public final class OpenZLProtobuf {
 
     private static final Set<String> REGISTERED_FILE_NAMES = ConcurrentHashMap.newKeySet();
 
+    /** Decodes a legacy Protobuf frame with a limit on the serialized output. */
+    public static byte[] decompress(byte[] frame, Descriptors.Descriptor descriptor, int maxWireBytes) {
+        Objects.requireNonNull(frame, "frame");
+        Objects.requireNonNull(descriptor, "descriptor");
+        if (maxWireBytes < 0) {
+            throw new IllegalArgumentException("maxWireBytes must be non-negative");
+        }
+        registerSchema(descriptor.getFile());
+        OpenZLNative.load();
+        return decompressBoundedNative(frame, descriptor.getFullName(), maxWireBytes);
+    }
+
+    private static native byte[] decompressBoundedNative(byte[] frame, String typeName, int maxWireBytes);
+
     /**
      * Converts using a complete candidate returned by this class's trainCandidates.
      * The candidate's dictionary is available for both encoding and decoding.
