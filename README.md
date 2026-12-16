@@ -43,7 +43,7 @@ for your platform. Use the same version for both.
 
 On Java 24 or newer, grant native access at launch with
 `--enable-native-access=ALL-UNNAMED` if you run the application on the class path.
-See the [Java 25 guide](docs/JAVA_25.md).
+See [Java runtime and native access](docs/JAVA_25.md).
 
 ## Quick start
 
@@ -113,9 +113,10 @@ the same thread before writing the next message.
 
 ## Build from source
 
-CI uses JDK 21. Set `JAVA_HOME` to your build JDK and use a fresh CMake build
-directory when switching JDKs. The following commands build and package the
-native library on Linux x86-64.
+The published package was built from [this source revision](https://github.com/hybledav/openzl-jni/tree/4af32f8d7bff3d8fd8f9c7b997a138344b4c0e08)
+with JDK 21. From a checkout of that revision, use these commands to build and
+package the native library on Linux x86-64. Set `JAVA_HOME` to your build JDK
+and use a fresh CMake build directory when switching JDKs.
 
 ```bash
 cmake -S . -B cmake_build -DCMAKE_BUILD_TYPE=Release

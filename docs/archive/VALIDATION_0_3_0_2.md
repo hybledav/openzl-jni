@@ -41,7 +41,7 @@ were backed up.
 
 These smoke checks validate the downloaded Linux artifact; native Java 25 tests
 on macOS and Windows were not performed. The local sanitizer results and their
-limits are recorded in [the Java 25 guide](JAVA_25.md) and
+limits are recorded in [the Java 25 guide](JAVA_25_VALIDATION.md) and
 [buffer pool validation](BUFFER_POOL_VALIDATION.md).
 
 ## Public artifact SHA-256

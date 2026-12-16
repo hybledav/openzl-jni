@@ -71,8 +71,7 @@ substitute for those platform jobs.
 
 In published `0.3.0-1`, Protobuf's `byte[][]` training API remains
 self-contained and rejects dictionary training. Dictionary candidates are
-available through the general compressor API. The unreleased
-[interface extension](UNRELEASED_INTERFACES.md) adds Protobuf dictionary candidates,
+available through the general compressor API. A later [wrapper update](../JAVA_API.md) adds Protobuf dictionary candidates,
 bundle-aware conversion, lazy bundle providers, optional codec-output caching,
 mixed typed inputs/outputs, native diagnostics, typed options and LZ controls.
 Custom materializer registration and zero-copy multi-input support remain outside

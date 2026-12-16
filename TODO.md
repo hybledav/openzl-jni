@@ -5,8 +5,6 @@
 - [x] Direct `ByteBuffer` compression/decompression with `OpenZLBufferManager`
 - [x] Compression bound helper `OpenZLCompressor.maxCompressedSize`
 - [ ] Streaming or chunked typed references - (waiting for upstream [#128](https://github.com/facebook/openzl/issues/128))
-- [ ] Multi-input and typed-reference compression (`ZL_CCtx_compressMultiTypedRef`, `ZL_TypedRef_*`)
-- [ ] Detailed error/warning access (`ZL_CCtx_getErrorContextString`, `ZL_CCtx_getWarnings`) (optional)
 
 ## Configuration & introspection
 - [x] Graph selection through `OpenZLGraph`
@@ -36,6 +34,7 @@
 - [x] SDDL compilation (`OpenZLSddl.compile`)
 - [x] Configuring compiled SDDL programs (`configureSddl`)
 - [x] Compression-level interplay with SDDL (tested)
+- [x] Structured Protobuf compression and decoding using registered descriptors
 - [ ] Richer SDDL compiler diagnostics surfaced to Java
 
 ## Typed/numeric helpers

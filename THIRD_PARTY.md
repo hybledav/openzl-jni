@@ -1,6 +1,6 @@
 # Third-party native components
 
-The release uses OpenZL 0.3.0. Platform JARs include the native library,
+OpenZL JNI 0.3.0-3 uses OpenZL 0.3.0. Platform JARs include the native library,
 its full third-party license texts, copyright notices and an inventory
 under `META-INF/licenses`, `META-INF/THIRD-PARTY` and
 `META-INF/native-licenses.json`.
@@ -33,13 +33,9 @@ before uploading to Sonatype. Supplemental GSL/sweater license texts are
 checked against immutable upstream commits. Wrapper license and notice
 copies must match their repository originals.
 
-The Linux build also exchanges format-24 byte-array, direct-buffer and numeric
-frames with the published JNI 0.2.0-1 binary (OpenZL 0.2.0) in isolated JVMs.
-It checks that the old reader rejects the new default format 27.
-
 For a local build, run `python3 scripts/release_licenses.py sources` after
 building the native library, then run
-`python3 scripts/release_licenses.py verify --version 0.3.0-1 --classifier linux_amd64`
+`python3 scripts/release_licenses.py verify --version "$(cat cmake/release-version.txt)" --classifier linux_amd64`
 after Maven packaging. Windows builds additionally use the
 `windows-runtime` command with `cmake_build/native-compiler.txt` and their
 native resource directory.
