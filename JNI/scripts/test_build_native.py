@@ -20,6 +20,9 @@ class NativeBuildTest(unittest.TestCase):
         self.script = script_dir / SCRIPT.name
         shutil.copyfile(SCRIPT, self.script)
         self.library = self.repo / "JNI/openzl-jni/src/main/resources/lib/linux_amd64/libopenzl_jni.so"
+        self.classes = self.repo / "custom build/classes"
+        self.copied_library = self.classes / "lib/linux_amd64/libopenzl_jni.so"
+        self.classifier_jar = self.repo / "custom build/openzl-jni-linux_amd64.jar"
         self.single_output = self.repo / "cmake_build/cli/libopenzl_jni.so"
         self.release_output = self.repo / "cmake_build/cli/Release/libopenzl_jni.so"
 
@@ -62,11 +65,11 @@ if mode in {"single", "release", "empty"}:
         environment = dict(os.environ)
         environment.update(PATH=f"{self.tools}{os.pathsep}{os.environ['PATH']}",
                            TEST_REPO=str(self.repo), TEST_BUILD_OUTPUT=mode, TEST_ARCH=architecture)
-        return subprocess.run(["sh", self.script, classifier],
+        return subprocess.run(["sh", self.script, classifier, self.classes, self.classifier_jar],
                               env=environment, capture_output=True, text=True, timeout=10)
 
     def seed_stale_files(self):
-        for path in (self.library, self.single_output, self.release_output):
+        for path in (self.library, self.copied_library, self.classifier_jar, self.single_output, self.release_output):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"stale artifact")
 
@@ -85,6 +88,8 @@ if mode in {"single", "release", "empty"}:
                 run = self.run_build(mode)
                 self.assertNotEqual(0, run.returncode)
                 self.assertFalse(self.library.exists())
+                self.assertFalse(self.copied_library.exists())
+                self.assertFalse(self.classifier_jar.exists())
                 if mode != "configure-error":
                     self.assertIn("without producing", run.stderr)
 

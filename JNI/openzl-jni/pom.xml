@@ -388,6 +388,8 @@
                                     <arguments>
                                         <argument>scripts/build-native.sh</argument>
                                         <argument>${platform.classifier}</argument>
+                                        <argument>${project.build.outputDirectory}</argument>
+                                        <argument>${project.build.directory}/${project.build.finalName}-${platform.classifier}.jar</argument>
                                     </arguments>
                                 </configuration>
                             </execution>

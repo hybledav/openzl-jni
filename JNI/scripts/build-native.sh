@@ -9,7 +9,7 @@ fail() {
     exit 1
 }
 
-[ "$#" -le 1 ] || fail "Pass at most one native classifier."
+[ "$#" -le 3 ] || fail "Pass a native classifier and optionally the Maven classes directory and classifier JAR path."
 CLASSIFIER="${1-linux_amd64}"
 [ "$CLASSIFIER" = linux_amd64 ] || fail "Local native packaging supports linux_amd64. Requested '$CLASSIFIER'."
 case "$(uname -s):$(uname -m)" in
@@ -20,11 +20,16 @@ esac
 BUILD_DIR="$REPO_ROOT/cmake_build"
 TARGET_DIR="$REPO_ROOT/JNI/openzl-jni/src/main/resources/lib/$CLASSIFIER"
 LIBRARY="libopenzl_jni.so"
+CLASSES_DIR="${2:-$REPO_ROOT/JNI/openzl-jni/target/classes}"
+CLASSIFIER_JAR="${3-}"
 SINGLE_CONFIG_OUTPUT="$BUILD_DIR/cli/$LIBRARY"
 RELEASE_OUTPUT="$BUILD_DIR/cli/Release/$LIBRARY"
 
-# Remove previous outputs so a failed refresh cannot leave a staged library.
-rm -f "$TARGET_DIR/$LIBRARY" "$SINGLE_CONFIG_OUTPUT" "$RELEASE_OUTPUT"
+# Maven's incremental resource and archive plugins can reuse previous outputs.
+rm -f -- "$TARGET_DIR/$LIBRARY" "$CLASSES_DIR/lib/$CLASSIFIER/$LIBRARY" "$SINGLE_CONFIG_OUTPUT" "$RELEASE_OUTPUT"
+if [ -n "$CLASSIFIER_JAR" ]; then
+    rm -f -- "$CLASSIFIER_JAR"
+fi
 cmake -S "$REPO_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release \
     "-DOPENZL_JNI_EXPECTED_CLASSIFIER=$CLASSIFIER"
 cmake --build "$BUILD_DIR" --config Release --target openzl_jni
