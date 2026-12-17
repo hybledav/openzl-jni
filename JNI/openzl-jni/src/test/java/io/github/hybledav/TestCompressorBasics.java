@@ -150,7 +150,7 @@ class TestCompressorBasics {
     }
 
     @Test
-    void compressIntoProvidedBufferAvoidsCopy() {
+    void compressIntoProvidedBufferRoundTrips() {
         byte[] payload = "provided-buffer".getBytes(StandardCharsets.UTF_8);
 
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {

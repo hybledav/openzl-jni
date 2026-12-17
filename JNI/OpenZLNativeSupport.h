@@ -82,6 +82,11 @@ bool ensureDirectRange(JNIEnv* env,
         const char* name);
 
 void throwNew(JNIEnv* env, jclass clazz, const char* message);
+void throwArrayAllocationError(JNIEnv* env);
+void translateOpenZLException(JNIEnv* env, const char* operation) noexcept;
+
+jsize checkedJavaArraySize(size_t size);
+jbyteArray copyByteArrayToJava(JNIEnv* env, const void* data, size_t size);
 void throwIllegalState(JNIEnv* env, const std::string& message);
 void throwIllegalArgument(JNIEnv* env, const std::string& message);
 

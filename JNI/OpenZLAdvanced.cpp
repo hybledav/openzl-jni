@@ -31,30 +31,46 @@ void nativeFailure(JNIEnv* env, const char* operation, int code,
 {
     if (env->ExceptionCheck()) return;
     Local<jclass> cls(env, env->FindClass("io/github/hybledav/OpenZLException"));
+    if (!cls.value) throw std::runtime_error("Unable to resolve OpenZLException class");
     jmethodID ctor = env->GetMethodID(cls.value, "<init>", "(ILjava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
     checkJava(env);
+    if (!ctor) throw std::runtime_error("Unable to resolve OpenZLException constructor");
     Local<jstring> op(env, env->NewStringUTF(operation));
     Local<jstring> msg(env, env->NewStringUTF(message));
     Local<jstring> ctx(env, env->NewStringUTF(context));
+    if (!op.value || !msg.value || !ctx.value) throw std::bad_alloc();
     Local<jobject> error(env, env->NewObject(cls.value, ctor, code, op.value, msg.value, ctx.value));
+    if (!error.value) throw std::bad_alloc();
     env->Throw(static_cast<jthrowable>(error.value));
 }
-void translate(JNIEnv* env, const char* op)
+} // namespace
+
+void translateOpenZLException(JNIEnv* env, const char* operation) noexcept
 {
-    try { throw; }
-    catch (const PendingJavaException&) {}
-    catch (const std::bad_alloc&) { throwNew(env, JniRefs().outOfMemoryError, "Native allocation failed"); }
-    catch (const openzl::Exception& e) {
-        try {
-            const std::string context(e.errorContext().data(), e.errorContext().size());
-            nativeFailure(env, op, e.code() ? static_cast<int>(*e.code()) : -1, e.what(), context.c_str());
-        } catch (const PendingJavaException&) {}
+    if (env->ExceptionCheck()) {
+        return;
     }
-    catch (const std::exception& e) {
-        try { nativeFailure(env, op, -1, e.what(), ""); }
-        catch (const PendingJavaException&) {}
+    try {
+        try {
+            throw;
+        } catch (const std::bad_alloc&) {
+            throw;
+        } catch (const openzl::Exception& e) {
+            const std::string context(e.errorContext().data(), e.errorContext().size());
+            nativeFailure(env, operation, e.code() ? static_cast<int>(*e.code()) : -1,
+                    e.what(), context.c_str());
+        } catch (const std::exception& e) {
+            nativeFailure(env, operation, -1, e.what(), "");
+        }
+    } catch (const PendingJavaException&) {
+    } catch (const std::bad_alloc&) {
+        throwNew(env, JniRefs().outOfMemoryError, "Native allocation failed");
+    } catch (...) {
+        throwNew(env, JniRefs().illegalStateException, "Native operation failed");
     }
 }
+
+namespace {
 std::string bytes(JNIEnv* env, jbyteArray data)
 {
     std::string result(static_cast<size_t>(env->GetArrayLength(data)), '\0');
@@ -62,14 +78,8 @@ std::string bytes(JNIEnv* env, jbyteArray data)
     checkJava(env);
     return result;
 }
-jsize javaSize(size_t size) {
-    if (size > static_cast<size_t>(std::numeric_limits<jsize>::max())) throw std::length_error("Output exceeds Java array limit");
-    return static_cast<jsize>(size);
-}
 jbyteArray byteArray(JNIEnv* env, const void* ptr, size_t size) {
-    auto result = env->NewByteArray(javaSize(size));
-    checkJava(env);
-    if (size) env->SetByteArrayRegion(result, 0, javaSize(size), static_cast<const jbyte*>(ptr));
+    auto result = copyByteArrayToJava(env, ptr, size);
     checkJava(env);
     return result;
 }
@@ -105,7 +115,7 @@ jbyteArray compressInputs(JNIEnv* env, jobject self, jobjectArray descriptors,
             if (data.value) {
                 size = static_cast<size_t>(env->GetArrayLength(data.value));
                 storage[i].resize(size / sizeof(uint64_t) + 1);
-                if (size) env->GetByteArrayRegion(data.value, 0, javaSize(size), reinterpret_cast<jbyte*>(storage[i].data()));
+                if (size) env->GetByteArrayRegion(data.value, 0, checkedJavaArraySize(size), reinterpret_cast<jbyte*>(storage[i].data()));
                 checkJava(env);
                 ptr = storage[i].data();
             } else {
@@ -139,7 +149,7 @@ jbyteArray compressInputs(JNIEnv* env, jobject self, jobjectArray descriptors,
         state->compressionWarningsVisible = true;
         const auto output = openzl::CCtxRef(state->cctx).compress(inputs);
         return byteArray(env, output.data(), output.size());
-    } catch (...) { translate(env, "compressInputs"); return nullptr; }
+    } catch (...) { translateOpenZLException(env, "compressInputs"); return nullptr; }
 }
 }
 
@@ -165,18 +175,18 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         // Reject metadata that cannot be represented by Java arrays before
         // the upstream decoder attempts to allocate the corresponding outputs.
         const openzl::FrameInfo info(input);
-        javaSize(info.numOutputs());
+        checkedJavaArraySize(info.numOutputs());
         for (size_t i = 0; i < info.numOutputs(); ++i) {
-            javaSize(info.outputContentSize(i));
+            checkedJavaArraySize(info.outputContentSize(i));
             if (info.outputType(i) == openzl::Type::String) {
-                javaSize(info.unwrap(ZL_FrameInfo_getNumElts(info.get(), javaSize(i))));
+                checkedJavaArraySize(info.unwrap(ZL_FrameInfo_getNumElts(info.get(), checkedJavaArraySize(i))));
             }
         }
         state->decompressionWarningsVisible = true;
         const auto outputs = openzl::DCtxRef(state->dctx).decompress(input);
         Local<jclass> cls(env, env->FindClass("io/github/hybledav/TypedOutput"));
         const auto ctor = env->GetMethodID(cls.value, "<init>", "(II[B[I)V"); checkJava(env);
-        auto result = env->NewObjectArray(javaSize(outputs.size()), cls.value, nullptr); checkJava(env);
+        auto result = env->NewObjectArray(checkedJavaArraySize(outputs.size()), cls.value, nullptr); checkJava(env);
         for (size_t i = 0; i < outputs.size(); ++i) {
             const auto& out = outputs[i];
             int type;
@@ -188,15 +198,15 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
                 default: throw std::runtime_error("Unknown output type");
             }
             Local<jbyteArray> data(env, byteArray(env, out.ptr(), out.contentSize()));
-            const jsize n = type == 3 ? javaSize(out.numElts()) : 0;
+            const jsize n = type == 3 ? checkedJavaArraySize(out.numElts()) : 0;
             Local<jintArray> lens(env, env->NewIntArray(n));
             if (n) env->SetIntArrayRegion(lens.value, 0, n, reinterpret_cast<const jint*>(out.stringLens()));
             checkJava(env);
-            Local<jobject> item(env, env->NewObject(cls.value, ctor, type, type == 3 ? 0 : javaSize(out.eltWidth()), data.value, lens.value));
-            env->SetObjectArrayElement(result, javaSize(i), item.value); checkJava(env);
+            Local<jobject> item(env, env->NewObject(cls.value, ctor, type, type == 3 ? 0 : checkedJavaArraySize(out.eltWidth()), data.value, lens.value));
+            env->SetObjectArrayElement(result, checkedJavaArraySize(i), item.value); checkJava(env);
         }
         return result;
-    } catch (...) { translate(env, "decompressOutputs"); return nullptr; }
+    } catch (...) { translateOpenZLException(env, "decompressOutputs"); return nullptr; }
 }
 
 namespace {
@@ -210,7 +220,7 @@ bool packedOutputsFit(const ZL_FrameInfo* info, size_t count, uint64_t capacity)
     if (count > remaining / kStreamMetadataBytes) return false;
     remaining -= count * static_cast<uint64_t>(kStreamMetadataBytes);
     for (size_t i = 0; i < count; ++i) {
-        const auto output = javaSize(i);
+        const auto output = checkedJavaArraySize(i);
         const auto size = openzl::unwrap(ZL_FrameInfo_getDecompressedSize(info, output));
         if (size > remaining) return false;
         remaining -= size;
@@ -240,7 +250,7 @@ int typedOutputKind(openzl::Type type)
 void putNativeRegion(JNIEnv* env, jbyteArray output, size_t& position, const void* src, size_t bytes)
 {
     if (bytes == 0) return;
-    env->SetByteArrayRegion(output, javaSize(position), javaSize(bytes), static_cast<const jbyte*>(src));
+    env->SetByteArrayRegion(output, checkedJavaArraySize(position), checkedJavaArraySize(bytes), static_cast<const jbyte*>(src));
     checkJava(env);
     position += bytes;
 }
@@ -284,7 +294,7 @@ jint openTypedFrame(
         std::array<char, 512> prefix;
         const size_t prefixSize = std::min(prefix.size(), inputSize);
         if (prefixSize > 0) {
-            env->GetByteArrayRegion(compressed, 0, javaSize(prefixSize), reinterpret_cast<jbyte*>(prefix.data()));
+            env->GetByteArrayRegion(compressed, 0, checkedJavaArraySize(prefixSize), reinterpret_cast<jbyte*>(prefix.data()));
             checkJava(env);
         }
         using FrameInfo = std::unique_ptr<ZL_FrameInfo, decltype(&ZL_FrameInfo_free)>;
@@ -293,7 +303,7 @@ jint openTypedFrame(
         const auto readRest = [&] {
             fullInput.resize(inputSize);
             std::memcpy(fullInput.data(), prefix.data(), prefixSize);
-            env->GetByteArrayRegion(compressed, javaSize(prefixSize), javaSize(inputSize - prefixSize),
+            env->GetByteArrayRegion(compressed, checkedJavaArraySize(prefixSize), checkedJavaArraySize(inputSize - prefixSize),
                     reinterpret_cast<jbyte*>(fullInput.data() + prefixSize));
             checkJava(env);
         };
@@ -356,9 +366,9 @@ jint openTypedFrame(
             putNativeRegion(env, workspace, position, stream.ptr(), spec.payload);
             if (spec.lengthBytes != 0) putNativeRegion(env, workspace, position, stream.stringLens(), spec.lengthBytes);
         }
-        return publish(javaSize(position));
+        return publish(checkedJavaArraySize(position));
     } catch (...) {
-        translate(env, "decodeInto");
+        translateOpenZLException(env, "decodeInto");
         return -1;
     }
 }
@@ -375,7 +385,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_c
             throwIllegalState(env, "OpenZL frame is outside the verified decoded stream budget");
         }
     } catch (...) {
-        translate(env, "checkOutputLimit");
+        translateOpenZLException(env, "checkOutputLimit");
     }
 }
 
@@ -432,7 +442,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setOp
                 return;
             }
         }
-    } catch (...) { translate(env, "setOptions"); }
+    } catch (...) { translateOpenZLException(env, "setOptions"); }
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureLzNative(
@@ -455,7 +465,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         const auto graph = ZL_Compressor_registerParameterizedGraph(state->compressor.get(), &desc);
         if (graphEquals(graph, ZL_GRAPH_ILLEGAL)) throw std::runtime_error("Unable to register LZ parameters");
         state->setGraph(graph);
-    } catch (...) { translate(env, "configureLz"); }
+    } catch (...) { translateOpenZLException(env, "configureLz"); }
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_getWarningsNative(
@@ -469,7 +479,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
                 : decompression ? ZL_DCtx_getWarnings(state->dctx) : ZL_CCtx_getWarnings(state->cctx);
         Local<jclass> cls(env, env->FindClass("io/github/hybledav/OpenZLWarning"));
         const auto ctor = env->GetMethodID(cls.value, "<init>", "(ILjava/lang/String;Ljava/lang/String;)V"); checkJava(env);
-        auto result = env->NewObjectArray(javaSize(warnings.size), cls.value, nullptr); checkJava(env);
+        auto result = env->NewObjectArray(checkedJavaArraySize(warnings.size), cls.value, nullptr); checkJava(env);
         for (size_t i = 0; i < warnings.size; ++i) {
             const auto error = warnings.errors[i];
             Local<jstring> message(env, env->NewStringUTF(ZL_E_codeStr(error)));
@@ -477,8 +487,8 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
                     ? ZL_DCtx_getErrorContextString_fromError(state->dctx, error)
                     : ZL_CCtx_getErrorContextString_fromError(state->cctx, error)));
             Local<jobject> item(env, env->NewObject(cls.value, ctor, static_cast<int>(ZL_E_code(error)), message.value, context.value));
-            env->SetObjectArrayElement(result, javaSize(i), item.value); checkJava(env);
+            env->SetObjectArrayElement(result, checkedJavaArraySize(i), item.value); checkJava(env);
         }
         return result;
-    } catch (...) { translate(env, "getWarnings"); return nullptr; }
+    } catch (...) { translateOpenZLException(env, "getWarnings"); return nullptr; }
 }
