@@ -351,7 +351,7 @@ void configureSerializer(openzl::protobuf::ProtoSerializer& serializer)
 constexpr size_t kMinTrainingSamples          = 4;
 constexpr size_t kMaxTrainingSamples          = 24;
 constexpr size_t kMinTrainingSampleBytes      = 1 << 10;   // 1 KiB
-constexpr size_t kTargetTrainingCorpusBytes   = 1 << 16;   // 64 KiB
+constexpr size_t kMaxTrainingCorpusBytes      = kMaxTrainingSamples * (1 << 20); // 24 MiB per type
 
 struct SerializerCacheEntry {
     openzl::protobuf::ProtoSerializer serializer;
@@ -382,11 +382,9 @@ public:
         bool trainingComplete        = false;
         bool trainingInProgress      = false;
         size_t generation            = 0;
-        size_t totalBytes            = 0;
         std::vector<std::string> samples;
         std::string serialized;
         size_t minSamples             = kMinTrainingSamples;
-        size_t targetBytes            = kTargetTrainingCorpusBytes;
     };
 
     static CompressorTrainingRegistry& instance()
@@ -762,7 +760,7 @@ std::string trainCompressorFromSamples(
         multiInputs.emplace_back(std::move(multi));
     }
 
-    if (multiInputs.empty()) {
+    if (multiInputs.size() < minSamples) {
         return {};
     }
 
@@ -901,19 +899,18 @@ void maybeAugmentTraining(
                     !registryState.serialized.empty()
                     && registryState.generation > entry.appliedGeneration;
         } else if (!registryState.trainingInProgress) {
-            if (registryState.samples.size() < kMaxTrainingSamples) {
+            // Each sample can use at most its share of the raw corpus budget,
+            // so the minimum count can fit without prematurely draining the queue.
+            if (registryState.samples.size() < minSamplesForTraining
+                    && payloadLength <= kMaxTrainingCorpusBytes / minSamplesForTraining) {
                 registryState.samples.emplace_back(
                         static_cast<const char*>(payloadPtr),
                         payloadLength);
-                registryState.totalBytes += payloadLength;
             }
-            bool thresholdReached = registryState.samples.size() >= registryState.minSamples
-                    || registryState.totalBytes >= registryState.targetBytes;
-            if (thresholdReached && !registryState.samples.empty()) {
+            if (registryState.samples.size() >= minSamplesForTraining) {
                 registryState.trainingInProgress = true;
                 samplesToTrain = std::move(registryState.samples);
                 registryState.samples.clear();
-                registryState.totalBytes = 0;
             }
         }
     }
@@ -939,12 +936,12 @@ void maybeAugmentTraining(
         std::lock_guard<std::mutex> lock(registryState.mutex);
         registryState.trainingInProgress = false;
         if (!serialized.empty()) {
-            registryState.serialized       = serialized;
+            registryState.serialized       = std::move(serialized);
             registryState.trainingComplete = true;
             ++registryState.generation;
             publish = true;
         } else {
-            // Training failed: keep gathering more samples.
+            // Training failed: gather a fresh batch for the next attempt.
             registryState.trainingComplete = false;
         }
     }
@@ -1475,9 +1472,14 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_configu
         JNIEnv* env,
         jclass,
         jstring messageType,
-        jint minSamples)
+        jint minSamples) try
 {
     if (minSamples <= 0) {
+        return;
+    }
+    if (static_cast<size_t>(minSamples) > kMaxTrainingSamples) {
+        throwIllegalArgument(env, "Automatic protobuf training supports at most "
+                + std::to_string(kMaxTrainingSamples) + " samples");
         return;
     }
     std::string typeName = requireMessageType(env, messageType);
@@ -1487,9 +1489,12 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_configu
     auto& state = CompressorTrainingRegistry::instance().state(typeName);
     std::lock_guard<std::mutex> lock(state.mutex);
     state.minSamples = static_cast<size_t>(minSamples);
-    if (state.minSamples == 0) {
-        state.minSamples = 1;
-    }
+    const size_t maxSampleBytes = kMaxTrainingCorpusBytes / state.minSamples;
+    state.samples.erase(std::remove_if(state.samples.begin(), state.samples.end(), [maxSampleBytes](const auto& sample) {
+        return sample.size() > maxSampleBytes;
+    }), state.samples.end());
+} catch (...) {
+    translateOpenZLException(env, "configureTraining");
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertDirectNative(

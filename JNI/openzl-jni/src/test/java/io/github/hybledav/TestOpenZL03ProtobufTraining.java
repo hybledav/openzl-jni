@@ -22,8 +22,12 @@ class TestOpenZL03ProtobufTraining {
     }
 
     private static byte[] sample(Descriptors.Descriptor descriptor, int seed) {
+        return sample(descriptor, seed, 4096);
+    }
+
+    private static byte[] sample(Descriptors.Descriptor descriptor, int seed, int count) {
         var message = DynamicMessage.newBuilder(descriptor);
-        for (int i = 0; i < 4096; i++) {
+        for (int i = 0; i < count; i++) {
             message.addRepeatedField(descriptor.findFieldByNumber(1), i % 41 == 0 ? i + seed : 0);
         }
         return message.build().toByteArray();
@@ -38,11 +42,53 @@ class TestOpenZL03ProtobufTraining {
         byte[] first = sample(descriptor, 0);
         byte[] second = sample(descriptor, 1);
         byte[] before = OpenZLProtobuf.convert(first, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
+        assertEquals(initialGraph, OpenZLProtobuf.graphJson(name), "One sample cannot satisfy the configured minimum");
         OpenZLProtobuf.convert(second, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
         assertNotEquals(initialGraph, OpenZLProtobuf.graphJson(name), "Training must not silently fail and keep the initial graph");
         byte[] after = OpenZLProtobuf.convert(first, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
         assertArrayEquals(first, OpenZLProtobuf.convert(before, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, name));
         assertArrayEquals(first, OpenZLProtobuf.convert(after, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, name));
+    }
+
+    @Test
+    void defaultMinimumRetainsLargeSamplesUntilItCanTrain() throws Exception {
+        var descriptor = schema("AutomaticTrainingDefaultMinimum");
+        String initialGraph = OpenZLProtobuf.graphJson(descriptor);
+
+        for (int i = 0; i < 4; i++) {
+            byte[] payload = sample(descriptor, i, 40_960);
+            assertTrue(payload.length > 64 * 1024);
+            OpenZLProtobuf.convert(payload, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, descriptor);
+            if (i < 3) {
+                assertEquals(initialGraph, OpenZLProtobuf.graphJson(descriptor));
+            }
+        }
+        assertNotEquals(initialGraph, OpenZLProtobuf.graphJson(descriptor));
+    }
+
+    @Test
+    void smallSamplesUseTheFullQueueAndImpossibleMinimumIsRejected() throws Exception {
+        var descriptor = schema("AutomaticTrainingQueue");
+        String name = descriptor.getFullName();
+        var failure = assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.configureTraining(name, 25));
+        assertTrue(failure.getMessage().contains("24"));
+        assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.configureTraining(descriptor, 25));
+        OpenZLProtobuf.configureTraining(name, 24);
+        OpenZLProtobuf.configureTraining(name, 0);
+        String initialGraph = OpenZLProtobuf.graphJson(name);
+
+        int corpusSize = 0;
+        for (int i = 0; i < 24; i++) {
+            byte[] payload = sample(descriptor, i, 640);
+            assertTrue(payload.length >= 1024);
+            corpusSize += payload.length;
+            OpenZLProtobuf.convert(payload, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
+            if (i < 23) {
+                assertEquals(initialGraph, OpenZLProtobuf.graphJson(name));
+            }
+        }
+        assertTrue(corpusSize < 64 * 1024);
+        assertNotEquals(initialGraph, OpenZLProtobuf.graphJson(name), "The bounded queue must still produce a fit");
     }
 
     @Test
