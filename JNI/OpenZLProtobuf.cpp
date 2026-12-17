@@ -930,6 +930,8 @@ void maybeAugmentTraining(
     } catch (...) {
         serialized.clear();
     }
+    // Release the raw samples before another caller can start collecting a retry.
+    samplesToTrain.clear();
 
     bool publish = false;
     {
