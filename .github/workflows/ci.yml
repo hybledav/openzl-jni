@@ -194,6 +194,10 @@ jobs:
           mvn -ntp -f JNI/pom.xml org.codehaus.mojo:versions-maven-plugin:2.19.1:set \
             -DnewVersion="${ARTIFACT_VERSION}" -DgenerateBackupPoms=false
 
+      - name: Test benchmark utilities
+        if: runner.os == 'Linux'
+        run: mvn -ntp -f JNI/pom.xml -pl openzl-utils -am test
+
       - name: Package classifier (with tests)
         if: matrix.run-tests == true
         shell: bash
