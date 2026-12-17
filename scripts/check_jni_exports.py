@@ -14,7 +14,13 @@ ROOT = Path(__file__).resolve().parents[1]
 LIBRARIES = {"libopenzl_jni.so", "libopenzl_jni.dylib", "openzl_jni.dll"}
 DECLARATION = re.compile(r"\bJNICALL\s+(Java_[A-Za-z0-9_]+)\s*\(")
 NM_EXPORT = re.compile(r"^[0-9a-fA-F]+[ \t]+[A-Za-z][ \t]+_?(Java_[A-Za-z0-9_]+)[ \t]*$", re.MULTILINE)
-PE_EXPORT = re.compile(r"^[ \t]*\[[ \t]*\d+\][ \t]+(Java_[A-Za-z0-9_]+)[ \t]*$", re.MULTILINE)
+# Newer GNU objdump includes the adjusted ordinal and RVA before the export name.
+PE_EXPORT = re.compile(
+    r"^[ \t]*\[[ \t]*\d+\][ \t]+"
+    r"(?:\+base\[[ \t]*\d+\][ \t]+[0-9A-Fa-f]+[ \t]+)?"
+    r"(Java_[A-Za-z0-9_]+)[ \t]*$",
+    re.MULTILINE,
+)
 
 
 def declarations(headers):
