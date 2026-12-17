@@ -12,6 +12,10 @@ validation, so larger measurement counts use more memory. The ratio uses total
 input and output bytes. The `pure` codec returns its input byte arrays directly
 as a pass-through baseline.
 
+`openzl-untrained` uses the built-in generic Protobuf graph throughout the run.
+Its warmup and measurement calls do not feed automatic training or use graphs
+learned by other conversions in the same process.
+
 ## Run
 
 Run on Linux x86-64 from the repository root with the native build prerequisites in the
