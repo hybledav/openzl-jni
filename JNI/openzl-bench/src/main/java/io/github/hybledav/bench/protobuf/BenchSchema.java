@@ -77,10 +77,6 @@ final class BenchSchema {
         return DESCRIPTOR;
     }
 
-    static String messageType() {
-        return PACKAGE + "." + MESSAGE;
-    }
-
     static byte[] descriptorBytes() {
         return DESCRIPTOR_BYTES.clone();
     }

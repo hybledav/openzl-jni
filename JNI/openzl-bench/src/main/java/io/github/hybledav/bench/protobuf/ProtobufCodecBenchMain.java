@@ -1,5 +1,6 @@
 package io.github.hybledav.bench.protobuf;
 
+import com.google.protobuf.Descriptors;
 import io.github.hybledav.OpenZLProtobuf;
 import io.github.hybledav.TrainOptions;
 import io.github.hybledav.utils.sao.SaoDataLoader;
@@ -32,22 +33,21 @@ public final class ProtobufCodecBenchMain {
 
         byte[] sao = SaoDataLoader.loadRaw(saoPath);
         List<byte[]> payloads;
-        String messageType;
+        Descriptors.Descriptor schema;
         switch (payloadMode) {
             case "dynamic":
                 payloads = DynamicBenchPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
                 OpenZLProtobuf.registerSchema(BenchSchema.descriptorBytes());
-                messageType = BenchSchema.messageType();
+                schema = BenchSchema.descriptor();
                 break;
             case "sao":
             default:
-                // Columnar: groups all RA values, all DEC values, etc. together
-                // This artificially improves compressibility (~2.34x)
                 payloads = SaoPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
                 OpenZLProtobuf.registerSchema(SaoPayloadGenerator.descriptorBytes());
-                messageType = SaoPayloadGenerator.messageType();
+                schema = SaoPayloadGenerator.descriptor();
                 break;
         }
+        String messageType = schema.getFullName();
 
         TrainOptions opts = new TrainOptions();
         // Increased default from 30s to 120s to allow better model convergence
@@ -87,7 +87,7 @@ public final class ProtobufCodecBenchMain {
         BenchmarkRunner runner = new BenchmarkRunner(warmup, measure, threads);
         List<BenchResult> results = new ArrayList<>();
         for (Codec codec : codecs) {
-            results.add(runner.run(codec, payloads));
+            results.add(runner.run(codec, payloads, schema));
         }
 
         results.sort(Comparator.comparing(r -> r.codec));

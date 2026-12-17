@@ -4,6 +4,12 @@ This development benchmark compares trained and untrained OpenZL, gzip, Zstd,
 LZ4, and uncompressed Protobuf. The same payload collection feeds training and
 measurement. Use it for codec diagnostics and local iteration.
 
+The latency columns average individual codec calls. The throughput columns
+measure total operations over elapsed time across the workers for each phase.
+Decoding reuses the measured encoded batch, and decoded Protobuf is checked
+before results are ranked. The ratio uses total input and output bytes. The
+`pure` codec returns its input byte arrays directly as a pass-through baseline.
+
 ## Run
 
 Run from the repository root with the native build prerequisites in the
@@ -23,7 +29,7 @@ mvn -f JNI/pom.xml -pl openzl-bench exec:java -Dsao.path=/path/to/sao.bz2
 
 ## Options
 
-- `-Dbench.payload.mode=sao` uses the columnar SAO schema. Use `dynamic` for the synthetic schema.
+- `-Dbench.payload.mode=sao` uses repeated SAO records. Use `dynamic` for the synthetic schema.
 - `-Dbench.payload.count=256`
 - `-Dbench.payload.chunk.bytes=4096`
 - `-Dbench.warmup.iterations=1000`
