@@ -105,7 +105,7 @@ class TestPooledBuffers {
                 worker.submit(() -> {
                     buffers.release(original);
                     ByteBuffer own = buffers.acquire(32);
-                    assertNotSame(original, own); buffers.release(own); buffers.close();
+                    assertNotSame(original, own); buffers.release(own);
                 }).get(10, TimeUnit.SECONDS);
                 assertEquals(7, original.position());
                 buffers.release(original);
@@ -156,7 +156,6 @@ class TestPooledBuffers {
                             if(worker==3)c.configureLz(LzOptions.builder().windowLog(16).build());
                             roundTrips(buffers,c,2500,5123+worker);
                         } catch(Exception e){throw new RuntimeException(e);}
-                        finally{buffers.close();}
                     });
                 }
                 for(Future<?> job:jobs)job.get(120,TimeUnit.SECONDS);
@@ -179,7 +178,7 @@ class TestPooledBuffers {
                             ByteBuffer frame=c.compress(source,buffers);buffers.release(source);
                             ByteBuffer output=c.decompress(frame,buffers);assertArrayEquals(data(1024),bytes(output));
                             buffers.release(frame);buffers.release(output);
-                        }finally{buffers.close();}
+                        }
                     });
                 }
                 for(Future<?> job:jobs)job.get(60,TimeUnit.SECONDS);
