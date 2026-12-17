@@ -21,6 +21,7 @@
 #include "google/protobuf/descriptor_database.h"
 #include "google/protobuf/dynamic_message.h"
 #include "google/protobuf/util/json_util.h"
+#include "google/protobuf/util/message_differencer.h"
 #include "openzl/codecs/zl_clustering.h"
 #include "openzl/cpp/CParam.hpp"
 #include "openzl/shared/string_view.h"
@@ -426,6 +427,103 @@ void maybeAugmentTraining(
         size_t payloadLength,
         SerializerCacheEntry& entry);
 
+using google::protobuf::DescriptorDatabase;
+using google::protobuf::FileDescriptorProto;
+using google::protobuf::SimpleDescriptorDatabase;
+
+// Keep the database address used by the live pool stable. Replacing its contents
+// after validation preserves existing descriptors and the caches that refer to them.
+class PublishedDescriptorDatabase final : public DescriptorDatabase {
+public:
+    void publish(std::unique_ptr<SimpleDescriptorDatabase> database)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        database_ = std::move(database);
+    }
+
+    bool FindFileByName(StringViewArg name, FileDescriptorProto* output) override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return database_->FindFileByName(name, output);
+    }
+
+    bool FindFileContainingSymbol(StringViewArg name, FileDescriptorProto* output) override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return database_->FindFileContainingSymbol(name, output);
+    }
+
+    bool FindFileContainingExtension(StringViewArg type, int number, FileDescriptorProto* output) override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return database_->FindFileContainingExtension(type, number, output);
+    }
+
+    bool FindAllExtensionNumbers(StringViewArg type, std::vector<int>* output) override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return database_->FindAllExtensionNumbers(type, output);
+    }
+
+    bool FindAllFileNames(std::vector<std::string>* output) override
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return database_->FindAllFileNames(output);
+    }
+
+private:
+    // Protobuf reflection can also query the database from an existing descriptor.
+    std::mutex mutex_;
+    std::unique_ptr<SimpleDescriptorDatabase> database_ = std::make_unique<SimpleDescriptorDatabase>();
+};
+
+FileDescriptorProto canonicalDescriptor(const google::protobuf::FileDescriptor& descriptor)
+{
+    FileDescriptorProto file;
+    descriptor.CopyTo(&file);
+    descriptor.CopyJsonNameTo(&file);
+    // Use resolved import names and keep the public and weak flags attached
+    // to the same imports when normalizing their order.
+    const auto imports = file.dependency();
+    auto* ordered = file.mutable_dependency();
+    std::sort(ordered->begin(), ordered->end());
+    for (auto* indices : {file.mutable_public_dependency(), file.mutable_weak_dependency()}) {
+        for (auto& index : *indices) {
+            index = static_cast<int>(std::lower_bound(ordered->begin(), ordered->end(), imports.Get(index))
+                    - ordered->begin());
+        }
+        std::sort(indices->begin(), indices->end());
+    }
+    auto* optionImports = file.mutable_option_dependency();
+    std::sort(optionImports->begin(), optionImports->end());
+    return file;
+}
+
+const google::protobuf::FileDescriptor& requireFile(
+        const google::protobuf::DescriptorPool& pool, const std::string& name)
+{
+    const auto* file = pool.FindFileByName(name);
+    if (file == nullptr) {
+        throw std::runtime_error("Failed to load descriptor: " + name);
+    }
+    return *file;
+}
+
+void checkSameDescriptor(const google::protobuf::FileDescriptor& left,
+        const google::protobuf::FileDescriptor& right)
+{
+    if (!google::protobuf::util::MessageDifferencer::Equals(canonicalDescriptor(left), canonicalDescriptor(right))) {
+        throw std::invalid_argument("Conflicting protobuf schema for file: " + std::string(left.name()));
+    }
+}
+
+void addDescriptor(SimpleDescriptorDatabase& database, const FileDescriptorProto& file)
+{
+    if (!database.Add(file)) {
+        throw std::invalid_argument("Conflicting protobuf symbols in file: " + file.name());
+    }
+}
+
 class DescriptorRegistry {
 public:
     static DescriptorRegistry& instance()
@@ -473,20 +571,64 @@ private:
 
     void registerDescriptorSetLocked(const google::protobuf::FileDescriptorSet& set)
     {
-        bool added = false;
+        SimpleDescriptorDatabase incoming;
+        std::unordered_map<std::string, const FileDescriptorProto*> firstByName;
+        std::vector<const FileDescriptorProto*> firstFiles;
+        std::vector<const FileDescriptorProto*> repeats;
         for (const auto& file : set.file()) {
-            if (file_db_.Add(file)) {
-                added = true;
+            auto [entry, first] = firstByName.emplace(file.name(), &file);
+            if (first) {
+                addDescriptor(incoming, file);
+                firstFiles.push_back(&file);
+            } else if (!google::protobuf::util::MessageDifferencer::Equals(file, *entry->second)) {
+                repeats.push_back(&file);
             }
         }
 
-        if (added) {
-            for (const auto& file : set.file()) {
-                if (pool_.FindFileByName(file.name()) == nullptr) {
-                    throw std::runtime_error("Failed to load descriptor: " + file.name());
-                }
+        google::protobuf::MergedDescriptorDatabase incomingDatabase(&incoming, &merged_db_);
+        google::protobuf::DescriptorPool incomingPool(&incomingDatabase);
+        std::vector<const FileDescriptorProto*> additions;
+        for (const auto* file : firstFiles) {
+            if (const auto* registered = pool_.FindFileByName(file->name())) {
+                checkSameDescriptor(*registered, requireFile(incomingPool, file->name()));
+            } else {
+                additions.push_back(file);
             }
         }
+        for (const auto* file : repeats) {
+            SimpleDescriptorDatabase duplicate;
+            addDescriptor(duplicate, *file);
+            google::protobuf::MergedDescriptorDatabase duplicateDatabase(&duplicate, &incomingDatabase);
+            google::protobuf::DescriptorPool duplicatePool(&duplicateDatabase);
+            checkSameDescriptor(requireFile(incomingPool, file->name()), requireFile(duplicatePool, file->name()));
+        }
+        if (additions.empty()) {
+            return;
+        }
+
+        auto draft = std::make_unique<SimpleDescriptorDatabase>();
+        std::vector<std::string> registeredNames;
+        file_db_.FindAllFileNames(&registeredNames);
+        for (const auto& name : registeredNames) {
+            FileDescriptorProto file;
+            if (!file_db_.FindFileByName(name, &file)) {
+                throw std::logic_error("Missing registered descriptor: " + name);
+            }
+            addDescriptor(*draft, file);
+        }
+        for (const auto* file : additions) {
+            addDescriptor(*draft, *file);
+        }
+
+        google::protobuf::MergedDescriptorDatabase draftDatabase(draft.get(), &generated_db_);
+        google::protobuf::DescriptorPool draftPool(&draftDatabase);
+        for (const auto& name : registeredNames) {
+            requireFile(draftPool, name);
+        }
+        for (const auto* file : additions) {
+            requireFile(draftPool, file->name());
+        }
+        file_db_.publish(std::move(draft));
     }
 
     const google::protobuf::Descriptor* findDescriptorLocked(const std::string& type)
@@ -521,7 +663,7 @@ private:
     }
 
     std::mutex mutex_;
-    google::protobuf::SimpleDescriptorDatabase file_db_;
+    PublishedDescriptorDatabase file_db_;
     google::protobuf::DescriptorPoolDatabase generated_db_;
     google::protobuf::MergedDescriptorDatabase merged_db_;
     google::protobuf::DescriptorPool pool_;
@@ -2246,7 +2388,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLProtobuf
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_registerSchemaNative(
         JNIEnv* env,
         jclass,
-        jbyteArray descriptorBytes)
+        jbyteArray descriptorBytes) try
 {
     if (descriptorBytes == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "descriptorBytes");
@@ -2264,11 +2406,11 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_registe
         return;
     }
 
-    try {
-        DescriptorRegistry::instance().registerDescriptorSet(set);
-    } catch (const std::exception& ex) {
-        throwIllegalState(env, ex.what());
-    }
+    DescriptorRegistry::instance().registerDescriptorSet(set);
+} catch (const std::invalid_argument& ex) {
+    throwNew(env, JniRefs().illegalArgumentException, ex.what());
+} catch (...) {
+    translateOpenZLException(env, "registerSchema");
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_graphJsonNative(
