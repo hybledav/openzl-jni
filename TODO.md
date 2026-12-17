@@ -17,9 +17,9 @@
 
 ## Profiles & higher-level graphs
 - [x] Pre-built profiles exposed through `OpenZLProfile`
-- [x] Profile arguments via `configureProfile(OpenZLProfile, Map<String,String>)`
+- [x] One upstream profile argument via `configureProfile` and the training overloads
 - [x] Compression-level persistence across resets/profile switches
-- [x] CLI parity for profile discovery/training workflows
+- [x] CLI profile discovery and training from sample arrays or directories
 - [x] OpenZL 0.3.0 LZ, big-endian numeric and SDDL2 profiles
 - [x] Dictionary bundle training and loading for compression/decompression
 - [x] Expose the upstream training candidate limit and target format

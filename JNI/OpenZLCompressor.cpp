@@ -10,6 +10,7 @@
 #include "openzl/codecs/zl_brute_force_selector.h"
 #include "cli/utils/compress_profiles.h"
 #include "cli/utils/util.h"
+#include "custom_parsers/dependency_registration.h"
 #include "custom_parsers/sddl/sddl_profile.h"
 #include "tools/sddl/compiler/Compiler.h"
 #include "tools/sddl/compiler/Exception.h"
@@ -50,18 +51,35 @@ std::string copyJavaString(JNIEnv* env, jstring value)
     return std::string(view.get());
 }
 
-openzl::cli::ProfileArgs makeProfileArgs(
-        const std::string& profile,
-        const std::map<std::string, std::string>& arguments = {})
+bool isSddlProfile(const std::string& profile)
+{
+    return profile == "sddl" || profile == "sddl2";
+}
+
+const char* profileArgumentName(const std::string& profile)
+{
+    if (isSddlProfile(profile)) return "descriptionPath";
+    if (profile == "csv") return "separator";
+    if (profile == "numeric-ml-selector-64") return "compressorDirectory";
+    return nullptr;
+}
+
+openzl::cli::ProfileArgs makeProfileArgs(const std::string& profile, const std::string* argument = nullptr)
 {
     openzl::arg::ArgParser parser;
     openzl::cli::ProfileArgs::addArgs(parser);
 
     std::vector<std::string> argvStorage = { "openzl-jni", "--profile", profile };
-    auto profileArg = arguments.find("TBD");
-    if (profileArg != arguments.end()) {
+    if (argument != nullptr) {
+        const char* name = profileArgumentName(profile);
+        if (name == nullptr) {
+            throw std::invalid_argument("Profile " + profile + " does not accept a profile argument");
+        }
+        if (argument->empty()) {
+            throw std::invalid_argument("Profile " + profile + " requires a nonempty " + name);
+        }
         argvStorage.push_back("--profile-arg");
-        argvStorage.push_back(profileArg->second);
+        argvStorage.push_back(*argument);
     }
 
     std::vector<char*> argv;
@@ -71,6 +89,18 @@ openzl::cli::ProfileArgs makeProfileArgs(
     }
 
     return openzl::cli::ProfileArgs(parser.parse(static_cast<int>(argv.size()), argv.data()));
+}
+
+void registerSavedProfile(openzl::Compressor& compressor, const std::string& profile,
+        const openzl::cli::CompressProfile& definition, const std::string& graphBytes)
+{
+    if (isSddlProfile(profile)) {
+        openzl::custom_parsers::processDependencies(compressor, graphBytes);
+    } else {
+        const auto args = makeProfileArgs(profile);
+        compressor.selectStartingGraph(definition.gen(compressor.get(),
+                definition.opaque ? definition.opaque.get() : nullptr, args));
+    }
 }
 
 jobjectArray trainFromDirectoryImpl(JNIEnv* env,
@@ -83,7 +113,8 @@ jobjectArray trainFromDirectoryImpl(JNIEnv* env,
         jint maxNumCandidates = 0,
         jint formatVersion = 0,
         bool dictionaryTraining = false,
-        bool returnCandidates = false)
+        bool returnCandidates = false,
+        const std::string* profileArgument = nullptr)
 {
     const auto& profiles = openzl::cli::compressProfiles();
     auto it = profiles.find(profile);
@@ -97,6 +128,7 @@ jobjectArray trainFromDirectoryImpl(JNIEnv* env,
         if (maxTimeSecs < 0 || threads < 0 || numSamples < 0 || maxNumCandidates < 0 || formatVersion < 0) {
             throw std::invalid_argument("Training limits and formatVersion must not be negative");
         }
+        auto args = makeProfileArgs(profile, profileArgument);
         openzl::tools::io::InputSetDir set(dir, false);
         std::vector<openzl::training::MultiInput> multi;
         for (const auto& inp : set) {
@@ -109,7 +141,6 @@ jobjectArray trainFromDirectoryImpl(JNIEnv* env,
         }
 
         openzl::Compressor compressor;
-        auto args = makeProfileArgs(profile);
         auto* profilePtr = it->second.get();
         ZL_GraphID gid = profilePtr->gen(compressor.get(), profilePtr->opaque ? profilePtr->opaque.get() : nullptr, args);
         compressor.selectStartingGraph(gid);
@@ -134,18 +165,23 @@ jobjectArray trainFromDirectoryImpl(JNIEnv* env,
             params.maxNumCandidates = static_cast<size_t>(maxNumCandidates < 6 ? 6 : maxNumCandidates);
         }
 
-        params.compressorGenFunc = [profilePtr, args](
-                openzl::poly::string_view serialized,
-                openzl::poly::string_view dictBundle) {
-            auto up = std::make_unique<openzl::Compressor>();
-            try {
-                ZL_GraphID gid = profilePtr->gen(up->get(), profilePtr->opaque ? profilePtr->opaque.get() : nullptr, args);
-                up->selectStartingGraph(gid);
-            } catch (...) {
-            }
-            up->deserialize(serialized, dictBundle);
-            return up;
-        };
+        // The serialized SDDL graph already contains its compiled program.
+        if (isSddlProfile(profile)) {
+            params.compressorGenFunc = openzl::custom_parsers::createCompressorFromSerialized;
+        } else {
+            params.compressorGenFunc = [profilePtr, args](
+                    openzl::poly::string_view serialized,
+                    openzl::poly::string_view dictBundle) {
+                auto up = std::make_unique<openzl::Compressor>();
+                try {
+                    ZL_GraphID gid = profilePtr->gen(up->get(), profilePtr->opaque ? profilePtr->opaque.get() : nullptr, args);
+                    up->selectStartingGraph(gid);
+                } catch (...) {
+                }
+                up->deserialize(serialized, dictBundle);
+                return up;
+            };
+        }
 
         auto trained = openzl::training::train(multi, compressor, params);
         if (maxNumCandidates > 0 && trained.size() > static_cast<size_t>(maxNumCandidates)) {
@@ -240,8 +276,8 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_getT
     return static_cast<jlong>(state->tryGraphCacheBudget);
 }
 
-extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesFromDirectoryNative(
-        JNIEnv* env, jclass, jstring profileName, jstring directory,
+static jobjectArray trainCandidatesFromDirectory(
+        JNIEnv* env, jstring profileName, jstring directory, jstring profileArgument,
         jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
         jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining)
 {
@@ -250,12 +286,33 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         if (env->ExceptionCheck()) return nullptr;
         const auto path = copyJavaString(env, directory);
         if (env->ExceptionCheck()) return nullptr;
+        const auto argument = profileArgument == nullptr ? std::string() : copyJavaString(env, profileArgument);
+        if (env->ExceptionCheck()) return nullptr;
         return trainFromDirectoryImpl(env, profile, path, maxTimeSecs, threads, numSamples, pareto,
-                maxNumCandidates, formatVersion, dictionaryTraining != JNI_FALSE, true);
+                maxNumCandidates, formatVersion, dictionaryTraining != JNI_FALSE, true,
+                profileArgument == nullptr ? nullptr : &argument);
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
         return nullptr;
     }
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesFromDirectoryNative(
+        JNIEnv* env, jclass, jstring profileName, jstring directory,
+        jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
+        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining)
+{
+    return trainCandidatesFromDirectory(env, profileName, directory, nullptr, maxTimeSecs, threads, numSamples,
+            pareto, maxNumCandidates, formatVersion, dictionaryTraining);
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesWithArgumentFromDirectoryNative(
+        JNIEnv* env, jclass, jstring profileName, jstring directory, jstring profileArgument,
+        jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
+        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining)
+{
+    return trainCandidatesFromDirectory(env, profileName, directory, profileArgument, maxTimeSecs, threads, numSamples,
+            pareto, maxNumCandidates, formatVersion, dictionaryTraining);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureTrainedNative(
@@ -275,10 +332,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         if (it == profiles.end()) throw std::invalid_argument("Unknown compression profile: " + profile);
         openzl::Compressor compressor;
         compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
-        auto args = makeProfileArgs(profile);
-        auto* definition = it->second.get();
-        compressor.selectStartingGraph(definition->gen(compressor.get(),
-                definition->opaque ? definition->opaque.get() : nullptr, args));
+        registerSavedProfile(compressor, profile, *it->second, graphBytes);
         compressor.deserialize(graphBytes, bundle);
         if (compressor.getParameter(openzl::CParam::FormatVersion) == 0) {
             compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
@@ -464,7 +518,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         jobject obj,
         jstring profileName,
         jobjectArray argKeys,
-        jobjectArray argValues)
+        jobjectArray argValues) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "configureProfile")) {
@@ -475,14 +529,8 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         return;
     }
 
-    const char* profileChars = env->GetStringUTFChars(profileName, nullptr);
-    if (profileChars == nullptr) {
-        throwNew(env, JniRefs().outOfMemoryError, "Unable to access profileName");
-        return;
-    }
-
-    std::string profile(profileChars);
-    env->ReleaseStringUTFChars(profileName, profileChars);
+    const auto profile = copyJavaString(env, profileName);
+    if (env->ExceptionCheck()) return;
 
     const auto& profiles = openzl::cli::compressProfiles();
     auto it = profiles.find(profile);
@@ -498,61 +546,45 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         throwIllegalArgument(env, "Argument keys and values must have the same length");
         return;
     }
+    if (keyCount > 1) {
+        throw std::invalid_argument("Profile " + profile + " accepts at most one argument");
+    }
 
-    std::map<std::string, std::string> profileArgs;
-    for (jsize i = 0; i < keyCount; ++i) {
-        auto keyObj = static_cast<jstring>(env->GetObjectArrayElement(argKeys, i));
-        auto valueObj = static_cast<jstring>(env->GetObjectArrayElement(argValues, i));
+    std::string argument;
+    if (keyCount == 1) {
+        auto keyObj = static_cast<jstring>(env->GetObjectArrayElement(argKeys, 0));
+        if (env->ExceptionCheck()) return;
+        auto valueObj = static_cast<jstring>(env->GetObjectArrayElement(argValues, 0));
+        if (env->ExceptionCheck()) return;
         if (keyObj == nullptr || valueObj == nullptr) {
-            if (keyObj != nullptr) {
-                env->DeleteLocalRef(keyObj);
-            }
-            if (valueObj != nullptr) {
-                env->DeleteLocalRef(valueObj);
-            }
             throwNew(env, JniRefs().nullPointerException, "arguments");
             return;
         }
-
-        const char* keyChars = env->GetStringUTFChars(keyObj, nullptr);
-        const char* valueChars = env->GetStringUTFChars(valueObj, nullptr);
-        if (keyChars == nullptr || valueChars == nullptr) {
-            if (keyChars != nullptr) {
-                env->ReleaseStringUTFChars(keyObj, keyChars);
-            }
-            if (valueChars != nullptr) {
-                env->ReleaseStringUTFChars(valueObj, valueChars);
-            }
-            env->DeleteLocalRef(keyObj);
-            env->DeleteLocalRef(valueObj);
-            throwNew(env, JniRefs().outOfMemoryError, "Unable to access profile arguments");
-            return;
+        const auto key = copyJavaString(env, keyObj);
+        if (env->ExceptionCheck()) return;
+        const char* expected = profileArgumentName(profile);
+        if (expected == nullptr || (key != expected && key != "TBD")) {
+            throw std::invalid_argument("Unexpected argument '" + key + "' for profile " + profile);
         }
-
-        profileArgs.emplace(std::string(keyChars), std::string(valueChars));
-        env->ReleaseStringUTFChars(keyObj, keyChars);
-        env->ReleaseStringUTFChars(valueObj, valueChars);
-        env->DeleteLocalRef(keyObj);
-        env->DeleteLocalRef(valueObj);
+        argument = copyJavaString(env, valueObj);
+        if (env->ExceptionCheck()) return;
     }
 
-    try {
-        auto args = makeProfileArgs(profile, profileArgs);
-        const int compressionLevel = state->compressor.getParameter(openzl::CParam::CompressionLevel);
-        if (compressionLevel > 0) args.setRequestedCompressionLevel(compressionLevel);
-        auto* profilePtr = it->second.get();
-        ZL_GraphID graph = profilePtr->gen(
-                state->compressor.get(),
-                profilePtr->opaque ? profilePtr->opaque.get() : nullptr,
-                args);
-        state->setGraph(graph);
-    } catch (const openzl::cli::InvalidArgsException& ex) {
-        throwIllegalArgument(env, ex.what());
-        return;
-    } catch (const std::exception& ex) {
-        throwIllegalState(env, ex.what());
-        return;
-    }
+    auto args = makeProfileArgs(profile, keyCount == 0 ? nullptr : &argument);
+    const int compressionLevel = state->compressor.getParameter(openzl::CParam::CompressionLevel);
+    if (compressionLevel > 0) args.setRequestedCompressionLevel(compressionLevel);
+    auto* profilePtr = it->second.get();
+    ZL_GraphID graph = profilePtr->gen(
+            state->compressor.get(),
+            profilePtr->opaque ? profilePtr->opaque.get() : nullptr,
+            args);
+    state->setGraph(graph);
+} catch (const openzl::cli::InvalidArgsException& ex) {
+    throwIllegalArgument(env, ex.what());
+} catch (const std::invalid_argument& ex) {
+    throwIllegalArgument(env, ex.what());
+} catch (...) {
+    translateOpenZLException(env, "configureProfile");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureSddlNative(JNIEnv* env,
@@ -832,10 +864,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         if (it == profiles.end()) throw std::invalid_argument("Unknown compression profile: " + profile);
         openzl::Compressor compressor;
         compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
-        auto args = makeProfileArgs(profile);
-        auto* definition = it->second.get();
-        compressor.selectStartingGraph(definition->gen(compressor.get(),
-                definition->opaque ? definition->opaque.get() : nullptr, args));
+        registerSavedProfile(compressor, profile, *it->second, graphBytes);
         compressor.deserialize(graphBytes);
         openzl::CCtx context;
         context.refCompressor(compressor);

@@ -50,13 +50,30 @@ class TestCompressorProfiles {
         Files.writeString(program, ": Byte[_rem];\n");
         byte[] payload = new byte[] { 1, 2, 3, 4 };
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {
-            compressor.configureProfile(OpenZLProfile.SDDL, Map.of("TBD", program.toString()));
-            byte[] compressed = compressor.compress(payload);
-            assertNotNull(compressed);
-            byte[] restored = compressor.decompress(compressed);
-            assertArrayEquals(payload, restored);
+            for (String key : new String[] {"descriptionPath", "TBD"}) {
+                compressor.configureProfile(OpenZLProfile.SDDL, Map.of(key, program.toString()));
+                assertArrayEquals(payload, compressor.decompress(compressor.compress(payload)));
+            }
         } finally {
             Files.deleteIfExists(program);
+        }
+    }
+
+    @Test
+    void profileConfigurationRejectsUnknownIgnoredAndAmbiguousArguments() {
+        try (OpenZLCompressor compressor = new OpenZLCompressor()) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> compressor.configureProfile(OpenZLProfile.SERIAL, Map.of("TBD", "ignored")));
+            var failure = assertThrows(IllegalArgumentException.class,
+                    () -> compressor.configureProfile(OpenZLProfile.SDDL, Map.of("wrongPath", "packet.sddl")));
+            assertTrue(failure.getMessage().contains("wrongPath"));
+            assertThrows(IllegalArgumentException.class, () -> compressor.configureProfile(OpenZLProfile.SDDL2,
+                    Map.of("descriptionPath", "packet.sddl", "TBD", "packet.sddl")));
+            assertThrows(IllegalArgumentException.class,
+                    () -> compressor.configureProfile(OpenZLProfile.CSV, Map.of("separator", "||")));
+            byte[] csv = "name|value\na|42\n".getBytes(StandardCharsets.UTF_8);
+            compressor.configureProfile(OpenZLProfile.CSV, Map.of("separator", "|"));
+            assertArrayEquals(csv, compressor.decompress(compressor.compress(csv)));
         }
     }
 

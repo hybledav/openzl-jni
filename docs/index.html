@@ -427,7 +427,7 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             dictionary bundle. Use <code>configureProfile</code> or
             <code>configureSddl</code> to select another pipeline.
             <code>OpenZLSddl.compile</code> compiles SDDL v1. To load an SDDL2 file, use
-            <code>configureProfile(OpenZLProfile.SDDL2, Map.of("TBD", descriptionPath))</code>.
+            <code>configureProfile(OpenZLProfile.SDDL2, Map.of("descriptionPath", descriptionPath))</code>.
           </p>
         </section>
 
@@ -512,18 +512,20 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
               <tr><td><code>LITTLE_ENDIAN_SIGNED_64</code></td><td><code>le-i64</code></td><td>Little-endian signed 64-bit values.</td></tr>
               <tr><td><code>LITTLE_ENDIAN_UNSIGNED_64</code></td><td><code>le-u64</code></td><td>Little-endian unsigned 64-bit values.</td></tr>
               <tr><td><code>PARQUET</code></td><td><code>parquet</code></td><td>Columnar data exported from Parquet.</td></tr>
-              <tr><td><code>SDDL</code></td><td><code>sddl</code></td><td>Precompiled SDDL programs.</td></tr>
+              <tr><td><code>SDDL</code></td><td><code>sddl</code></td><td>SDDL description file, passed with <code>descriptionPath</code>.</td></tr>
               <tr><td><code>SAO</code></td><td><code>sao</code></td><td>Sample Adaptive Optimisation pipeline.</td></tr>
               <tr><td><code>LZ</code></td><td><code>lz</code></td><td>OpenZL’s native LZ engine for byte input.</td></tr>
               <tr><td><code>ZSTD</code></td><td><code>zstd</code></td><td>Zstandard profile, including dictionary training.</td></tr>
               <tr><td><code>BIG_ENDIAN_<wbr>SIGNED_<wbr>16/32/64</code></td><td><code>be-i16 / be-i32 / be-i64</code></td><td>Signed big-endian sequences supplied as bytes.</td></tr>
               <tr><td><code>BIG_ENDIAN_<wbr>UNSIGNED_<wbr>16/32/64</code></td><td><code>be-u16 / be-u32 / be-u64</code></td><td>Unsigned big-endian sequences supplied as bytes.</td></tr>
-              <tr><td><code>SDDL2</code></td><td><code>sddl2</code></td><td>SDDL2 description file, passed using the <code>TBD</code> argument.</td></tr>
+              <tr><td><code>SDDL2</code></td><td><code>sddl2</code></td><td>SDDL2 description file, passed with <code>descriptionPath</code>.</td></tr>
             </tbody>
           </table>
           <p>
-            List available profiles at runtime with <code>OpenZLCompressor.listProfiles()</code>. Use
-            <code>configureProfile(profile, Map&lt;String,String&gt; args)</code> to pass profile-specific parameters.
+            List available profiles at runtime with <code>OpenZLCompressor.listProfiles()</code>.
+            <code>configureProfile(profile, args)</code> accepts one argument for SDDL and SDDL2,
+            or an optional <code>separator</code> for CSV. The legacy key <code>TBD</code> is an
+            alias for the applicable key. Other profiles expect an empty map.
           </p>
           <h3 id="lz">LZ profile</h3>
           <p>Set the compression level before configuring a profile so its graph
@@ -549,10 +551,17 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
           <h2>Training</h2>
           <p>Train on representative samples and reuse the resulting candidates.</p>
           <ul>
-            <li><code>trainCandidates(profile, byte[][] inputs, options)</code> accepts sample arrays.</li>
+            <li><code>trainCandidates(profile, byte[][] inputs, options)</code> stages samples as
+              temporary files. Null samples become empty files. The method attempts to remove the
+              files and directory when training finishes or fails.</li>
             <li><code>trainCandidatesFromDirectory(profile, directory, options)</code>
               accepts an existing sample directory.</li>
           </ul>
+          <p>For SDDL or SDDL2, pass the description file path as the third argument before the
+            training options. Keep that file outside the sample directory. The same overloads
+            accept a one-byte CSV separator or a compressor directory for
+            <code>numeric-ml-selector-64</code> in builds that support training it.
+            Each profile accepts one value.</p>
           <p>Both methods return <code>TrainedCompressor[]</code>. Check for an empty
             result before selecting a candidate, then load it with
             <code>configureTrained(candidate)</code>. A candidate contains its profile
