@@ -23,6 +23,7 @@ public final class ProtobufCodecBenchMain {
         int warmup = Integer.getInteger("bench.warmup.iterations", 1000);
         int measure = Integer.getInteger("bench.measure.iterations", 10000);
         int threads = Integer.getInteger("bench.threads", Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        BenchmarkRunner runner = new BenchmarkRunner(warmup, measure, threads);
         int openzlCandidateCount = Integer.getInteger("bench.openzl.candidates", 5);
         double weightEncode = Double.parseDouble(System.getProperty("bench.rank.weight.encode", "0.45"));
         double weightDecode = Double.parseDouble(System.getProperty("bench.rank.weight.decode", "0.25"));
@@ -70,21 +71,21 @@ public final class ProtobufCodecBenchMain {
         long trainNs = System.nanoTime() - trainStart;
 
         System.out.printf(Locale.ROOT,
-                "mode=%s, SAO=%d B, payloads=%d, avgPayload=%d B, warmup=%d, measure=%d, threads=%d%n",
+                "mode=%s, SAO=%d B, payloads=%d, avgPayload=%d B, warmup=%d, measure=%d, requested_threads=%d, workers=%d%n",
                 payloadMode,
                 sao.length,
                 payloads.size(),
                 averageSize(payloads),
                 warmup,
                 measure,
-                threads);
+                threads,
+                runner.workers());
         System.out.printf(Locale.ROOT,
                 "OpenZL training: %.2f ms, candidates=%d%n  %s%n",
                 trainNs / 1_000_000.0,
                 trainedCandidates.size(),
                 OpenZLTrainer.summarizeWithMetrics(trainedCandidates, trainingSamples, messageType));
 
-        BenchmarkRunner runner = new BenchmarkRunner(warmup, measure, threads);
         List<BenchResult> results = new ArrayList<>();
         for (Codec codec : codecs) {
             results.add(runner.run(codec, payloads, schema));

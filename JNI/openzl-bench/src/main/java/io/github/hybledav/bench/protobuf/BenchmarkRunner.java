@@ -4,18 +4,17 @@ import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.Phaser;
 
 final class BenchmarkRunner {
     private final int warmupIterations;
     private final int measureIterations;
-    private final int threads;
+    private final int workers;
 
     BenchmarkRunner(int warmupIterations, int measureIterations, int threads) {
         if (warmupIterations < 0 || measureIterations <= 0) {
@@ -23,7 +22,11 @@ final class BenchmarkRunner {
         }
         this.warmupIterations = warmupIterations;
         this.measureIterations = measureIterations;
-        this.threads = Math.max(1, threads);
+        this.workers = Math.min(Math.max(1, threads), measureIterations);
+    }
+
+    int workers() {
+        return workers;
     }
 
     BenchResult run(Codec codec, List<byte[]> payloads, Descriptors.Descriptor schema) throws Exception {
@@ -36,7 +39,6 @@ final class BenchmarkRunner {
     private final class Trial {
         private final Codec codec;
         private final List<byte[]> payloads;
-        private final int workers = Math.min(threads, measureIterations);
         private final byte[][] encoded = new byte[measureIterations][];
         private final byte[][] decoded = new byte[measureIterations][];
         private long encodeStarted;
@@ -89,14 +91,14 @@ final class BenchmarkRunner {
         private void measureParallel(Timings timing) throws Exception {
             var pool = Executors.newFixedThreadPool(workers);
             try {
-                List<Future<Timings>> futures = new ArrayList<>(workers);
+                var completion = new ExecutorCompletionService<Timings>(pool);
                 for (int i = 0; i < workers; i++) {
                     int worker = i;
-                    futures.add(pool.submit(() -> measureWorker(worker)));
+                    completion.submit(() -> measureWorker(worker));
                 }
-                for (var future : futures) {
+                for (int i = 0; i < workers; i++) {
                     try {
-                        Timings result = future.get();
+                        Timings result = completion.take().get();
                         // Other workers leave the phase barriers when a worker fails.
                         if (result != null) {
                             timing.include(result);
@@ -120,7 +122,14 @@ final class BenchmarkRunner {
                 Codec local = workers == 1 ? codec : codec.copyForThread();
                 int warmupEnd = boundary(warmupIterations, worker + 1);
                 for (int i = boundary(warmupIterations, worker); i < warmupEnd; i++) {
-                    local.decode(local.encode(payload(i)));
+                    if (cancelled()) {
+                        return null;
+                    }
+                    byte[] compressed = local.encode(payload(i));
+                    if (cancelled()) {
+                        return null;
+                    }
+                    local.decode(compressed);
                 }
                 if (phases.arriveAndAwaitAdvance() < 0) {
                     return null;
@@ -130,6 +139,9 @@ final class BenchmarkRunner {
                 int end = boundary(measureIterations, worker + 1);
                 var timing = new Timings();
                 for (int i = start; i < end; i++) {
+                    if (cancelled()) {
+                        return null;
+                    }
                     byte[] proto = payload(i);
                     long started = System.nanoTime();
                     byte[] compressed = local.encode(proto);
@@ -145,6 +157,9 @@ final class BenchmarkRunner {
                 }
 
                 for (int i = start; i < end; i++) {
+                    if (cancelled()) {
+                        return null;
+                    }
                     byte[] compressed = encoded[i];
                     long started = System.nanoTime();
                     byte[] plain = local.decode(compressed);
@@ -157,6 +172,13 @@ final class BenchmarkRunner {
                 phases.forceTermination();
                 throw failure;
             }
+        }
+
+        private boolean cancelled() throws InterruptedException {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException("Benchmark worker interrupted");
+            }
+            return phases.isTerminated();
         }
 
         private int boundary(int iterations, int worker) {

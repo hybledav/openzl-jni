@@ -7,8 +7,10 @@ measurement. Use it for codec diagnostics and local iteration.
 The latency columns average individual codec calls. The throughput columns
 measure total operations over elapsed time across the workers for each phase.
 Decoding reuses the measured encoded batch, and decoded Protobuf is checked
-before results are ranked. The ratio uses total input and output bytes. The
-`pure` codec returns its input byte arrays directly as a pass-through baseline.
+before results are ranked. Encoded and decoded batches remain in memory through
+validation, so larger measurement counts use more memory. The ratio uses total
+input and output bytes. The `pure` codec returns its input byte arrays directly
+as a pass-through baseline.
 
 ## Run
 
@@ -35,6 +37,7 @@ mvn -f JNI/pom.xml -pl openzl-bench exec:java -Dsao.path=/path/to/sao.bz2
 - `-Dbench.warmup.iterations=1000`
 - `-Dbench.measure.iterations=10000`
 - `-Dbench.threads` defaults to half of the available processors, with a minimum of one.
+  The report shows the requested thread count and the actual workers, capped by the number of measurements.
 - `-Dbench.openzl.train.max.secs=120`
 - `-Dbench.openzl.train.threads=4`
 - `-Dbench.openzl.train.samples` defaults to the payload count.

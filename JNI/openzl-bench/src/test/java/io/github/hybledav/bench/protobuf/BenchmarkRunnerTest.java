@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -12,6 +13,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class BenchmarkRunnerTest {
     @Test
@@ -42,11 +44,12 @@ class BenchmarkRunnerTest {
                 }
             };
 
-            var result = new BenchmarkRunner(1, 2, threads)
-                    .run(codec, List.of(small, large), BenchSchema.descriptor());
+            var runner = new BenchmarkRunner(1, 2, threads);
+            var result = runner.run(codec, List.of(small, large), BenchSchema.descriptor());
 
             assertEquals(3, encodes.get());
             assertEquals(3, decodes.get());
+            assertEquals(Math.min(threads, 2), runner.workers());
             assertEquals(threads == 1 ? 0 : 2, copies.get());
             assertEquals(2, result.avgInputBytes);
             assertEquals(1, result.avgEncodedBytes);
@@ -126,6 +129,42 @@ class BenchmarkRunnerTest {
         assertTimeoutPreemptively(Duration.ofSeconds(5), () ->
                 assertSame(failure, assertThrows(IllegalStateException.class,
                         () -> runner.run(codec, payloads, BenchSchema.descriptor()))));
+    }
+
+    @Test
+    void laterDecodeFailureInterruptsAnEarlierBlockedWorker() {
+        var firstWorkerBlocked = new CountDownLatch(1);
+        var releaseFirstWorker = new CountDownLatch(1);
+        var firstWorkerInterrupted = new CountDownLatch(1);
+        var failure = new IllegalStateException("decode failed");
+        Codec codec = new PassThroughCodec() {
+            @Override
+            public byte[] decode(byte[] compressed) throws Exception {
+                if (compressed[1] == 2) {
+                    assertTrue(firstWorkerBlocked.await(5, SECONDS));
+                    throw failure;
+                }
+                firstWorkerBlocked.countDown();
+                try {
+                    releaseFirstWorker.await();
+                    return compressed;
+                } catch (InterruptedException interrupted) {
+                    firstWorkerInterrupted.countDown();
+                    throw interrupted;
+                }
+            }
+        };
+        var payloads = List.of(new byte[] {8, 1}, new byte[] {8, 2});
+        var runner = new BenchmarkRunner(0, 2, 2);
+        try {
+            assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+                assertSame(failure, assertThrows(IllegalStateException.class,
+                        () -> runner.run(codec, payloads, BenchSchema.descriptor())));
+                assertTrue(firstWorkerInterrupted.await(5, SECONDS));
+            });
+        } finally {
+            releaseFirstWorker.countDown();
+        }
     }
 
     private static class PassThroughCodec implements Codec {
