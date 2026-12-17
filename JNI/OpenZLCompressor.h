@@ -51,6 +51,8 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainFro
         jstring, jstring, jint, jint, jint, jboolean);
 JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesFromDirectoryNative(JNIEnv*, jclass,
         jstring, jstring, jint, jint, jint, jboolean, jint, jint, jboolean);
+JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesWithArgumentFromDirectoryNative(
+        JNIEnv*, jclass, jstring, jstring, jstring, jint, jint, jint, jboolean, jint, jint, jboolean);
 JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureTrainedNative(JNIEnv*, jobject,
         jstring, jbyteArray, jbyteArray);
 JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDictionaryBundleNative(JNIEnv*, jobject, jbyteArray);

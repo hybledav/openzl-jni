@@ -311,6 +311,13 @@ public class OpenZLCompressor implements AutoCloseable {
         configureProfile(profile, Map.of());
     }
 
+    /**
+     * Configures a profile with at most one argument. SDDL and SDDL2 require a
+     * {@code descriptionPath}. CSV accepts a {@code separator}. The key {@code TBD}
+     * is a legacy alias for the supported key.
+     * @throws IllegalArgumentException if the profile does not accept an argument
+     *         or if an unexpected key or multiple keys are supplied
+     */
     public void configureProfile(OpenZLProfile profile, Map<String, String> arguments) {
         ensureOpen();
         Objects.requireNonNull(profile, "profile");
@@ -611,11 +618,22 @@ public class OpenZLCompressor implements AutoCloseable {
     public static native byte[] compressWithProfileNative(String profileName, byte[] input);
     public static native byte[] compressWithSerializedNative(String profileName, byte[] serializedCompressor, byte[] input);
 
-    /** Train self-contained graphs. Dictionary training requires {@link #trainCandidates}. */
+    /**
+     * Trains self-contained graphs, staging the input files as described by
+     * {@link #trainCandidates(String, byte[][], TrainOptions)}.
+     */
     public static byte[][] train(String profileName, byte[][] inputs, TrainOptions opts) {
+        return train(profileName, inputs, null, opts);
+    }
+
+    /**
+     * Trains self-contained graphs with the single profile argument accepted by
+     * {@link #trainCandidates(String, byte[][], String, TrainOptions)}.
+     */
+    public static byte[][] train(String profileName, byte[][] inputs, String profileArgument, TrainOptions opts) {
         TrainOptions options = opts == null ? new TrainOptions() : opts;
         options.requireSelfContained();
-        return java.util.Arrays.stream(trainCandidates(profileName, inputs, options))
+        return java.util.Arrays.stream(trainCandidates(profileName, inputs, profileArgument, options))
                 .map(TrainedCompressor::serializedCompressor).toArray(byte[][]::new);
     }
 
@@ -623,14 +641,36 @@ public class OpenZLCompressor implements AutoCloseable {
             int maxTimeSecs, int threads, int numSamples, boolean pareto);
 
     public static byte[][] trainFromDirectory(String profileName, String dirPath, TrainOptions opts) {
+        return trainFromDirectory(profileName, dirPath, null, opts);
+    }
+
+    /**
+     * Trains self-contained graphs from an existing directory with the single profile argument
+     * accepted by {@link #trainCandidatesFromDirectory(String, String, String, TrainOptions)}.
+     */
+    public static byte[][] trainFromDirectory(String profileName, String dirPath, String profileArgument,
+            TrainOptions opts) {
         TrainOptions options = opts == null ? new TrainOptions() : opts;
         options.requireSelfContained();
-        return java.util.Arrays.stream(trainCandidatesFromDirectory(profileName, dirPath, options))
+        return java.util.Arrays.stream(trainCandidatesFromDirectory(profileName, dirPath, profileArgument, options))
                 .map(TrainedCompressor::serializedCompressor).toArray(byte[][]::new);
     }
 
-    /** Train graphs while retaining all dictionary data needed to reload them. */
+    /**
+     * Trains graphs and returns any dictionary data needed to reload them. Each sample is
+     * staged in a temporary directory, with null samples written as empty files.
+     * The method attempts to remove the directory and its files before returning.
+     */
     public static TrainedCompressor[] trainCandidates(String profileName, byte[][] inputs, TrainOptions opts) {
+        return trainCandidates(profileName, inputs, null, opts);
+    }
+
+    /**
+     * Trains from samples staged in a temporary directory with the single profile argument
+     * accepted by {@link #trainCandidatesFromDirectory(String, String, String, TrainOptions)}.
+     */
+    public static TrainedCompressor[] trainCandidates(String profileName, byte[][] inputs, String profileArgument,
+            TrainOptions opts) {
         Objects.requireNonNull(profileName, "profileName");
         Objects.requireNonNull(inputs, "inputs");
         TrainOptions options = opts == null ? new TrainOptions() : opts;
@@ -643,7 +683,7 @@ public class OpenZLCompressor implements AutoCloseable {
                     java.nio.file.Files.write(tmp.resolve(Integer.toString(i)),
                             inputs[i] == null ? new byte[0] : inputs[i]);
                 }
-                return trainCandidatesFromDirectory(profileName, tmp.toString(), options);
+                return trainCandidatesFromDirectory(profileName, tmp.toString(), profileArgument, options);
             } finally {
                 try (var files = java.nio.file.Files.newDirectoryStream(tmp)) {
                     for (var file : files) java.nio.file.Files.deleteIfExists(file);
@@ -656,17 +696,38 @@ public class OpenZLCompressor implements AutoCloseable {
     }
 
     public static TrainedCompressor[] trainCandidatesFromDirectory(String profileName, String dirPath, TrainOptions opts) {
+        return trainCandidatesFromDirectory(profileName, dirPath, null, opts);
+    }
+
+    /**
+     * Trains graphs from an existing sample directory with one upstream profile argument. Use
+     * an SDDL or SDDL2 description path, a one-byte CSV separator, or a compressor directory for
+     * {@code numeric-ml-selector-64}. Pass null for profiles that have no argument or to use
+     * a profile's default. Keep the SDDL description outside the sample directory.
+     */
+    public static TrainedCompressor[] trainCandidatesFromDirectory(String profileName, String dirPath,
+            String profileArgument, TrainOptions opts) {
         Objects.requireNonNull(profileName, "profileName");
         Objects.requireNonNull(dirPath, "dirPath");
         TrainOptions options = opts == null ? new TrainOptions() : opts;
         options.validate();
         OpenZLNative.load();
-        return trainCandidatesFromDirectoryNative(profileName, dirPath,
+        if (profileArgument == null) {
+            return trainCandidatesFromDirectoryNative(profileName, dirPath,
+                    options.maxTimeSecs, options.threads, options.numSamples, options.paretoFrontier,
+                    options.maxNumCandidates, options.formatVersion, options.dictionaryTraining);
+        }
+        return trainCandidatesWithArgumentFromDirectoryNative(profileName, dirPath, profileArgument,
                 options.maxTimeSecs, options.threads, options.numSamples, options.paretoFrontier,
                 options.maxNumCandidates, options.formatVersion, options.dictionaryTraining);
     }
 
     private static native TrainedCompressor[] trainCandidatesFromDirectoryNative(String profileName, String dirPath,
+            int maxTimeSecs, int threads, int numSamples, boolean pareto,
+            int maxNumCandidates, int formatVersion, boolean dictionaryTraining);
+
+    private static native TrainedCompressor[] trainCandidatesWithArgumentFromDirectoryNative(
+            String profileName, String dirPath, String profileArgument,
             int maxTimeSecs, int threads, int numSamples, boolean pareto,
             int maxNumCandidates, int formatVersion, boolean dictionaryTraining);
 

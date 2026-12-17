@@ -1,9 +1,15 @@
 package io.github.hybledav;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Map;
 
 public class TestTraining {
 
@@ -66,7 +72,77 @@ public class TestTraining {
         byte[][] inputs = makeSamples(2, "sddl2");
         TrainOptions opts = new TrainOptions();
         opts.paretoFrontier = true;
-        assertThrows(IllegalArgumentException.class, () -> OpenZLCompressor.train("sddl", inputs, opts));
+        assertThrows(IllegalArgumentException.class, () -> OpenZLCompressor.train("sddl2", inputs, opts));
+    }
+
+    @Test
+    void trainSddlFromArraysWithDescription(@TempDir Path directory) throws Exception {
+        Path description = Files.writeString(directory.resolve("values.sddl"), ": UInt32LE[64];\n");
+        byte[][] inputs = numericSamples();
+        byte[][] trained = OpenZLCompressor.train("sddl", inputs, description.toString(), new TrainOptions());
+        assertTrue(trained.length > 0);
+        Files.delete(description);
+        assertTrainedRoundTrip(new TrainedCompressor("sddl", trained[0], new byte[0]), inputs[0]);
+    }
+
+    @Test
+    void sddlDescriptionPathCanStartWithAHyphen() throws Exception {
+        Path description = Files.createTempFile(Path.of("."), "-openzl-sddl-", ".sddl");
+        try {
+            Files.writeString(description, ": UInt32LE[64];\n");
+            String relativeDescription = description.getFileName().toString();
+            byte[][] inputs = numericSamples();
+            try (var compressor = new OpenZLCompressor()) {
+                compressor.configureProfile(OpenZLProfile.SDDL, Map.of("descriptionPath", relativeDescription));
+                assertArrayEquals(inputs[0], compressor.decompress(compressor.compress(inputs[0])));
+            }
+            byte[][] trained = OpenZLCompressor.train("sddl", inputs, relativeDescription, new TrainOptions());
+            assertTrue(trained.length > 0);
+            assertTrainedRoundTrip(new TrainedCompressor("sddl", trained[0], new byte[0]), inputs[0]);
+        } finally {
+            Files.delete(description);
+        }
+    }
+
+    @Test
+    void trainSddl2FromDirectoryWithDescription(@TempDir Path directory) throws Exception {
+        Path description = Files.writeString(directory.resolve("values.sddl"), "values: UInt32LE[64]\n");
+        Path samples = Files.createDirectory(directory.resolve("samples"));
+        byte[][] inputs = numericSamples();
+        for (int i = 0; i < inputs.length; ++i) {
+            Files.write(samples.resolve(Integer.toString(i)), inputs[i]);
+        }
+        var trained = OpenZLCompressor.trainCandidatesFromDirectory(
+                "sddl2", samples.toString(), description.toString(), new TrainOptions());
+        assertTrue(trained.length > 0);
+        Files.delete(description);
+        assertTrainedRoundTrip(trained[0], inputs[0]);
+    }
+
+    @Test
+    void trainingRejectsAnArgumentTheProfileDoesNotUse() {
+        byte[][] inputs = makeSamples(2, "serial");
+        assertThrows(IllegalArgumentException.class,
+                () -> OpenZLCompressor.trainCandidates("serial", inputs, "ignored", null));
+    }
+
+    private static byte[][] numericSamples() {
+        byte[][] samples = new byte[4][];
+        for (int i = 0; i < samples.length; ++i) {
+            ByteBuffer input = ByteBuffer.allocate(64 * Integer.BYTES).order(ByteOrder.LITTLE_ENDIAN);
+            for (int j = 0; j < 64; ++j) {
+                input.putInt(j + i);
+            }
+            samples[i] = input.array();
+        }
+        return samples;
+    }
+
+    private static void assertTrainedRoundTrip(TrainedCompressor trained, byte[] input) {
+        try (var compressor = new OpenZLCompressor()) {
+            compressor.configureTrained(trained);
+            assertArrayEquals(input, compressor.decompress(compressor.compress(input)));
+        }
     }
 
     @Test
