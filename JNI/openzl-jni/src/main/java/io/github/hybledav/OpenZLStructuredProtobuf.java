@@ -8,6 +8,9 @@ import java.nio.ReadOnlyBufferException;
 /**
  * Compression and training for protobuf field streams. Register the message schema with
  * {@link OpenZLProtobuf#registerSchema(Descriptors.Descriptor)} before using these operations.
+ * Default graph construction and training require an acyclic descriptor graph. They throw
+ * {@link IllegalStateException} for recursive schemas or schemas that exceed 100 message
+ * levels or 65,536 field paths.
  */
 public final class OpenZLStructuredProtobuf {
     /** Integer metadata key used for the protobuf field-stream tag. */

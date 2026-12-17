@@ -3,6 +3,7 @@
 #include "ReconstructionBudget.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -37,6 +38,8 @@ constexpr uint32_t kStructuredControlFieldTypes = 2u;
 constexpr uint32_t kStructuredControlFieldLengths = 3u;
 constexpr uint32_t kStructuredRootPathHash = 0x811c9dc5u;
 constexpr uint32_t kStructuredFnvPrime = 0x01000193u;
+constexpr size_t kMaxStructuredSchemaDepth = 100;
+constexpr size_t kMaxStructuredFieldPaths = 65536;
 
 uint32_t structuredFNV(uint32_t hash, uint32_t value)
 {
@@ -99,15 +102,36 @@ ZL_ClusteringConfig_TypeSuccessor makeStructuredFieldSuccessor(const google::pro
 void collectStructuredFieldClusters(
         const google::protobuf::Descriptor* descriptor,
         uint32_t pathHash,
-        std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>>& taggedClusters)
+        std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>>& taggedClusters,
+        std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth>& ancestors,
+        size_t depth,
+        size_t& remainingPaths)
 {
+    if (depth == ancestors.size()) {
+        throw std::length_error("Structured protobuf schema exceeds the message nesting limit");
+    }
+    const auto ancestorEnd = ancestors.begin() + depth;
+    if (std::find(ancestors.begin(), ancestorEnd, descriptor) != ancestorEnd) {
+        throw std::invalid_argument("Recursive protobuf schema is unsupported for structured graph creation: "
+                + std::string(descriptor->full_name()));
+    }
+    // A shared child still needs clusters for each parent path.
+    ancestors[depth] = descriptor;
     for (int i = 0; i < descriptor->field_count(); ++i) {
+        // Include message edges in the budget, even when they lead to empty messages.
+        if (remainingPaths == 0) {
+            throw std::length_error("Structured protobuf schema exceeds the field path limit");
+        }
+        --remainingPaths;
         const auto* field = descriptor->field(i);
         if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
             collectStructuredFieldClusters(
                     field->message_type(),
                     structuredExtendPathHash(pathHash, static_cast<uint32_t>(field->number())),
-                    taggedClusters);
+                    taggedClusters,
+                    ancestors,
+                    depth + 1,
+                    remainingPaths);
             continue;
         }
         taggedClusters.emplace_back(
@@ -119,18 +143,21 @@ void collectStructuredFieldClusters(
 openzl::Compressor createStructuredCompressor(
         const google::protobuf::Descriptor* descriptor)
 {
-    openzl::Compressor compressor;
-    auto ace = ZL_Compressor_buildACEGraph(compressor.get());
-    const ZL_GraphID successors[1] = { ace };
-
     std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>> taggedClusters;
-    taggedClusters.reserve(static_cast<size_t>(descriptor->field_count()) + 3u);
+    taggedClusters.reserve(std::min(static_cast<size_t>(descriptor->field_count()), kMaxStructuredFieldPaths) + 3u);
 
     auto controlSuccessor = makeStructuredTypeSuccessor(ZL_Type_numeric, 4, kStructuredNumericCodecIdx);
     taggedClusters.emplace_back(kStructuredFieldIdTag, controlSuccessor);
     taggedClusters.emplace_back(kStructuredFieldTypeTag, controlSuccessor);
     taggedClusters.emplace_back(kStructuredFieldLengthTag, controlSuccessor);
-    collectStructuredFieldClusters(descriptor, kStructuredRootPathHash, taggedClusters);
+    std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth> ancestors{};
+    size_t remainingPaths = kMaxStructuredFieldPaths;
+    collectStructuredFieldClusters(
+            descriptor, kStructuredRootPathHash, taggedClusters, ancestors, 0, remainingPaths);
+
+    openzl::Compressor compressor;
+    auto ace = ZL_Compressor_buildACEGraph(compressor.get());
+    const ZL_GraphID successors[1] = { ace };
 
     std::vector<int> memberTags(taggedClusters.size());
     std::vector<ZL_ClusteringConfig_Cluster> clusters(taggedClusters.size());
