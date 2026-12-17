@@ -31,6 +31,7 @@
 #include "tools/protobuf/ProtoDeserializer.h"
 #include "tools/protobuf/ProtoGraph.h"
 #include "tools/protobuf/ProtoSerializer.h"
+#include "protobuf/ExplicitCompressorCache.h"
 #include "protobuf/StructuredProto.h"
 #include "protobuf/GenericWireDecode.h"
 #include "tools/training/train.h"
@@ -364,10 +365,10 @@ struct SerializerCacheEntry {
     }
 };
 
-struct ExplicitSerializerCacheEntry {
+struct ExplicitProtoSerializer {
     openzl::protobuf::ProtoSerializer serializer;
 
-    explicit ExplicitSerializerCacheEntry(const std::string& serialized)
+    explicit ExplicitProtoSerializer(const std::string& serialized)
     {
         openzl::Compressor trained;
         trained.deserialize(serialized);
@@ -412,7 +413,7 @@ private:
 };
 
 SerializerCacheEntry& serializerEntryForType(const std::string& type);
-openzl::protobuf::ProtoSerializer* serializerForExplicitCompressor(
+std::shared_ptr<openzl::protobuf::ProtoSerializer> serializerForExplicitCompressor(
         JNIEnv* env,
         const std::string& type,
         jbyteArray compressorBytes);
@@ -797,7 +798,7 @@ SerializerCacheEntry& serializerEntryForType(const std::string& type)
     return it->second;
 }
 
-openzl::protobuf::ProtoSerializer* serializerForExplicitCompressor(
+std::shared_ptr<openzl::protobuf::ProtoSerializer> serializerForExplicitCompressor(
         JNIEnv* env,
         const std::string& type,
         jbyteArray compressorBytes)
@@ -811,19 +812,9 @@ openzl::protobuf::ProtoSerializer* serializerForExplicitCompressor(
         return nullptr;
     }
 
-    std::string key;
-    key.reserve(type.size() + 1 + serialized.size());
-    key.append(type);
-    key.push_back('\0');
-    key.append(serialized);
-
-    thread_local std::unordered_map<std::string, std::unique_ptr<ExplicitSerializerCacheEntry>> cache;
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        auto entry = std::make_unique<ExplicitSerializerCacheEntry>(serialized);
-        it = cache.emplace(std::move(key), std::move(entry)).first;
-    }
-    return &it->second->serializer;
+    thread_local openzl::protobuf::jni::ExplicitCompressorCache<ExplicitProtoSerializer> cache;
+    auto explicitSerializer = cache.get(type, std::move(serialized));
+    return { explicitSerializer, &explicitSerializer->serializer };
 }
 
 openzl::protobuf::ProtoSerializer& serializerForType(const std::string& type)
@@ -1165,23 +1156,12 @@ StructuredProtoCompressor& defaultStructuredCompressor(const std::string& type)
     return *it->second;
 }
 
-StructuredProtoCompressor& explicitStructuredCompressor(
+std::shared_ptr<StructuredProtoCompressor> explicitStructuredCompressor(
         const std::string& type,
-        const std::string& serialized)
+        std::string serialized)
 {
-    std::string key;
-    key.reserve(type.size() + 1 + serialized.size());
-    key.append(type);
-    key.push_back('\0');
-    key.append(serialized);
-
-    thread_local std::unordered_map<std::string, std::unique_ptr<StructuredProtoCompressor>> cache;
-    auto it = cache.find(key);
-    if (it == cache.end()) {
-        auto compressor = std::make_unique<StructuredProtoCompressor>(serialized);
-        it = cache.emplace(std::move(key), std::move(compressor)).first;
-    }
-    return *it->second;
+    thread_local openzl::protobuf::jni::ExplicitCompressorCache<StructuredProtoCompressor> cache;
+    return cache.get(type, std::move(serialized));
 }
 
 jbyteArray compressStructuredPayload(
@@ -1209,7 +1189,7 @@ jbyteArray compressStructuredPayload(
                 releaseStructuredPinnedBuffers(env, buffers);
                 return nullptr;
             }
-            result = explicitStructuredCompressor(typeName, serialized).compress(inputs);
+            result = explicitStructuredCompressor(typeName, std::move(serialized))->compress(inputs);
         } else {
             result = defaultStructuredCompressor(typeName).compress(inputs);
         }
@@ -1302,8 +1282,10 @@ jbyteArray convertPayload(JNIEnv* env,
     try {
         openzl::protobuf::ProtoSerializer* serializerPtr = nullptr;
         SerializerCacheEntry* serializerEntry = nullptr;
+        std::shared_ptr<openzl::protobuf::ProtoSerializer> explicitSerializer;
         if (compressorBytes != nullptr) {
-            serializerPtr = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            explicitSerializer = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            serializerPtr = explicitSerializer.get();
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return nullptr;
             }
@@ -1548,8 +1530,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
     try {
         openzl::protobuf::ProtoSerializer* serializerPtr = nullptr;
         SerializerCacheEntry* serializerEntry = nullptr;
+        std::shared_ptr<openzl::protobuf::ProtoSerializer> explicitSerializer;
         if (compressorBytes != nullptr) {
-            serializerPtr = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            explicitSerializer = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            serializerPtr = explicitSerializer.get();
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return nullptr;
             }
@@ -1705,7 +1689,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtob
                 releaseStructuredPinnedBuffers(env, buffers);
                 return 0;
             }
-            result = explicitStructuredCompressor(typeName, serialized).compress(inputs);
+            result = explicitStructuredCompressor(typeName, std::move(serialized))->compress(inputs);
         } else {
             result = defaultStructuredCompressor(typeName).compress(inputs);
         }
@@ -2023,7 +2007,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
             if (env->ExceptionCheck()) {
                 return nullptr;
             }
-            result = explicitStructuredCompressor(typeName, serialized).compressSample(payload);
+            result = explicitStructuredCompressor(typeName, std::move(serialized))->compressSample(payload);
         } else {
             result = defaultStructuredCompressor(typeName).compressSample(payload);
         }
@@ -2149,8 +2133,10 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
     try {
         openzl::protobuf::ProtoSerializer* serializerPtr = nullptr;
         SerializerCacheEntry* serializerEntry = nullptr;
+        std::shared_ptr<openzl::protobuf::ProtoSerializer> explicitSerializer;
         if (compressorBytes != nullptr) {
-            serializerPtr = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            explicitSerializer = serializerForExplicitCompressor(env, typeName, compressorBytes);
+            serializerPtr = explicitSerializer.get();
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return 0;
             }
