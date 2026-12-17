@@ -8,9 +8,46 @@ import java.lang.reflect.Method;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.List;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class TestBufferManagerGuards {
+    @Test
+    void closeDropsIdleWorkerBuffersAndPreservesOutstandingViews() throws Exception {
+        int capacity = 256 * 1024;
+        var executor = Executors.newSingleThreadExecutor();
+        try (var buffers = OpenZLBufferManager.builder().build()) {
+            var loans = executor.submit(() -> {
+                var idle = buffers.acquire(capacity);
+                var active = buffers.acquire(capacity);
+                active.putInt(12345);
+                buffers.release(idle);
+                return new ByteBuffer[] {idle, active};
+            }).get(5, TimeUnit.SECONDS);
+            var worker = executor.submit(() -> currentPoolState(buffers)).get(5, TimeUnit.SECONDS);
+            var field = worker.getClass().getDeclaredField("retainedBytes");
+            field.setAccessible(true);
+            assertEquals(capacity, field.getLong(worker));
+
+            var idle = loans[0];
+            var active = loans[1];
+            buffers.close();
+            assertEquals(0, field.getLong(worker));
+            executor.submit(() -> {
+                assertEquals(12345, active.getInt(0));
+                buffers.release(active);
+                assertEquals(Integer.BYTES, active.position());
+                var next = buffers.acquire(capacity);
+                assertNotSame(idle, next);
+                assertNotSame(active, next);
+                buffers.release(next);
+                assertSame(next, buffers.acquire(capacity));
+            }).get(5, TimeUnit.SECONDS);
+        } finally {
+            executor.shutdownNow();
+        }
+    }
 
     @Test
     void acquireForCompressionRejectsNegative() {

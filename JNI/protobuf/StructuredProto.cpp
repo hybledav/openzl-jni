@@ -36,6 +36,7 @@ constexpr uint32_t kStructuredControlMagic = 0x5A4C5053u;
 constexpr uint32_t kStructuredControlFieldIds = 1u;
 constexpr uint32_t kStructuredControlFieldTypes = 2u;
 constexpr uint32_t kStructuredControlFieldLengths = 3u;
+constexpr size_t kMaxRetainedControlWords = 256 * 1024 / sizeof(uint32_t);
 constexpr uint32_t kStructuredRootPathHash = 0x811c9dc5u;
 constexpr uint32_t kStructuredFnvPrime = 0x01000193u;
 constexpr size_t kMaxStructuredSchemaDepth = 100;
@@ -773,20 +774,20 @@ struct StructuredWireFrame {
 
 } // namespace
 
-std::vector<openzl::Input> makeStructuredProtoInputs(const StructuredProtoBuffers& buffers)
+std::vector<openzl::Input> makeStructuredProtoInputs(StructuredProtoBuffers& buffers)
 {
-    thread_local std::vector<uint32_t> fieldIdsScratch;
-    thread_local std::vector<uint32_t> fieldTypesScratch;
-    thread_local std::vector<uint32_t> fieldLengthsScratch;
+    thread_local std::array<std::vector<uint32_t>, 3> cachedControls;
     std::vector<openzl::Input> inputs;
     inputs.reserve(3 + buffers.valueStreams.size());
 
-    auto addControl = [&inputs](const StructuredProtoBuffer& pinned,
-                                int tag,
-                                uint32_t controlKind,
-                                std::vector<uint32_t>& scratch) {
+    auto addControl = [&inputs, &buffers](const StructuredProtoBuffer& pinned, int tag, uint32_t controlKind) {
+        const size_t words = pinned.size / sizeof(uint32_t) + 2;
+        const size_t index = controlKind - 1;
+        auto& scratch = words <= kMaxRetainedControlWords
+                ? cachedControls[index]
+                : buffers.temporaryControls[index];
         scratch.clear();
-        scratch.reserve(pinned.size / 4 + 2);
+        scratch.reserve(words);
         scratch.push_back(kStructuredControlMagic);
         scratch.push_back(controlKind);
         if (pinned.size != 0) {
@@ -797,9 +798,9 @@ std::vector<openzl::Input> makeStructuredProtoInputs(const StructuredProtoBuffer
         input.setIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID, tag);
         inputs.emplace_back(std::move(input));
     };
-    addControl(buffers.fieldIds, kStructuredFieldIdTag, kStructuredControlFieldIds, fieldIdsScratch);
-    addControl(buffers.fieldTypes, kStructuredFieldTypeTag, kStructuredControlFieldTypes, fieldTypesScratch);
-    addControl(buffers.fieldLengths, kStructuredFieldLengthTag, kStructuredControlFieldLengths, fieldLengthsScratch);
+    addControl(buffers.fieldIds, kStructuredFieldIdTag, kStructuredControlFieldIds);
+    addControl(buffers.fieldTypes, kStructuredFieldTypeTag, kStructuredControlFieldTypes);
+    addControl(buffers.fieldLengths, kStructuredFieldLengthTag, kStructuredControlFieldLengths);
 
     for (const auto& stream : buffers.valueStreams) {
         openzl::Input input = [&stream]() {

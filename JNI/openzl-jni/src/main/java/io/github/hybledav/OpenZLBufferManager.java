@@ -1,11 +1,14 @@
 package io.github.hybledav;
 
-import java.nio.ByteBuffer;
 import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Small helper that hands out reusable direct {@link ByteBuffer}s.
@@ -17,15 +20,18 @@ import java.util.Objects;
  */
 public final class OpenZLBufferManager implements AutoCloseable {
     private final ThreadLocal<PoolState> pool;
-    private final int alignment;
-    private final int minimumCapacity;
-    private final long maxRetainedBytesPerThread;
+    private final Set<PoolState> workerPools = Collections.newSetFromMap(new WeakHashMap<>());
+    private volatile long generation;
 
     private OpenZLBufferManager(int minimumCapacity, int alignment, long maxRetainedBytesPerThread) {
-        this.minimumCapacity = Math.max(1, minimumCapacity);
-        this.alignment = Math.max(1, alignment);
-        this.maxRetainedBytesPerThread = maxRetainedBytesPerThread;
-        this.pool = ThreadLocal.withInitial(PoolState::new);
+        this.pool = ThreadLocal.withInitial(() -> {
+            PoolState state = new PoolState(Math.max(1, minimumCapacity), Math.max(1, alignment),
+                    maxRetainedBytesPerThread);
+            synchronized (workerPools) {
+                workerPools.add(state);
+            }
+            return state;
+        });
     }
 
     public static Builder builder() {
@@ -37,7 +43,11 @@ public final class OpenZLBufferManager implements AutoCloseable {
      * The buffer is cleared before returning.
      */
     public ByteBuffer acquire(int minCapacity) {
-        return pool.get().borrow(minCapacity);
+        PoolState state = pool.get();
+        synchronized (state) {
+            state.resetIfStale(generation);
+            return state.borrow(minCapacity);
+        }
     }
 
     /**
@@ -69,23 +79,29 @@ public final class OpenZLBufferManager implements AutoCloseable {
      */
     public void release(ByteBuffer buffer) {
         Objects.requireNonNull(buffer, "buffer");
-        pool.get().release(buffer);
+        PoolState state = pool.get();
+        synchronized (state) {
+            state.resetIfStale(generation);
+            state.release(buffer);
+        }
     }
 
-    /** Clears the calling thread's cache and ownership records; other threads are unaffected. */
+    /**
+     * Discards cached buffers across all workers. Outstanding buffers remain valid, and
+     * returning a pre-close buffer has no effect. Subsequent acquisitions can start a new cache.
+     */
     @Override
     public void close() {
-        PoolState state = pool.get();
-        state.clear();
-        pool.remove();
-    }
-
-    private int roundedCapacity(int requested) {
-        long rounded = ((long) requested + alignment - 1) / alignment * alignment;
-        if (rounded > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Requested capacity too large: " + requested);
+        synchronized (workerPools) {
+            // Invalidate all old loans at once without blocking new work on every worker.
+            long nextGeneration = ++generation;
+            for (PoolState state : workerPools) {
+                synchronized (state) {
+                    state.resetIfStale(nextGeneration);
+                }
+            }
+            pool.remove();
         }
-        return (int) rounded;
     }
 
     private static int checkedCapacity(long size) {
@@ -98,18 +114,21 @@ public final class OpenZLBufferManager implements AutoCloseable {
         return (int) size;
     }
 
-    private static ByteBuffer allocateDirect(int capacity) {
-        return ByteBuffer.allocateDirect(capacity);
-    }
-
-    private final class PoolState {
+    private static final class PoolState {
+        private final int minimumCapacity;
+        private final int alignment;
+        private final long maxRetainedBytesPerThread;
         private final List<ArrayDeque<ByteBuffer>> buckets = new ArrayList<>();
         // Identity is essential: ByteBuffer equality/hash codes depend on mutable content.
         // Weak references let abandoned checked-out buffers remain eligible for normal GC.
         private final List<WeakReference<ByteBuffer>> borrowed = new ArrayList<>();
         private long retainedBytes;
+        private long generation;
 
-        private PoolState() {
+        private PoolState(int minimumCapacity, int alignment, long maxRetainedBytesPerThread) {
+            this.minimumCapacity = minimumCapacity;
+            this.alignment = alignment;
+            this.maxRetainedBytesPerThread = maxRetainedBytesPerThread;
             // Pre-create a few buckets for common sizes. We use powers of two starting from
             // the rounded minimum capacity, capped at 16 buckets (~order of gigabytes).
             int bucketCapacity = roundedCapacity(minimumCapacity);
@@ -128,7 +147,7 @@ public final class OpenZLBufferManager implements AutoCloseable {
             int bucketIndex = bucketIndex(capacity);
             ByteBuffer buffer = pollFromBucket(bucketIndex, capacity);
             if (buffer == null) {
-                buffer = allocateDirect(capacity);
+                buffer = ByteBuffer.allocateDirect(capacity);
             } else {
                 retainedBytes -= buffer.capacity();
             }
@@ -163,12 +182,24 @@ public final class OpenZLBufferManager implements AutoCloseable {
             }
         }
 
-        void clear() {
+        void resetIfStale(long currentGeneration) {
+            if (generation == currentGeneration) {
+                return;
+            }
+            generation = currentGeneration;
             borrowed.clear();
             retainedBytes = 0;
             for (ArrayDeque<ByteBuffer> bucket : buckets) {
                 bucket.clear();
             }
+        }
+
+        private int roundedCapacity(int requested) {
+            long rounded = ((long) requested + alignment - 1) / alignment * alignment;
+            if (rounded > Integer.MAX_VALUE) {
+                throw new IllegalArgumentException("Requested capacity too large: " + requested);
+            }
+            return (int) rounded;
         }
 
         private ByteBuffer pollFromBucket(int bucketIndex, int capacity) {

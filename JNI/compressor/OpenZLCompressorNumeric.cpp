@@ -35,7 +35,7 @@ jbyteArray compressNumeric(JNIEnv* env, jobject obj, Array data, const char* ope
     if (bound < inputSize) {
         throw std::length_error("Compression buffer exceeds native size limit");
     }
-    uint8_t* dstPtr = state->outputScratch.ensure(bound);
+    auto scratch = state->outputScratch.acquire(bound);
 
     ZL_Report report{};
     {
@@ -49,7 +49,7 @@ jbyteArray compressNumeric(JNIEnv* env, jobject obj, Array data, const char* ope
         if (!typedRef) {
             throw std::bad_alloc();
         }
-        report = ZL_CCtx_compressTypedRef(state->cctx, dstPtr, bound, typedRef.get());
+        report = ZL_CCtx_compressTypedRef(state->cctx, scratch.data(), bound, typedRef.get());
     }
 
     if (ZL_isError(report)) {
@@ -57,11 +57,7 @@ jbyteArray compressNumeric(JNIEnv* env, jobject obj, Array data, const char* ope
     }
 
     const size_t produced = ZL_RES_value(report);
-    auto result = copyByteArrayToJava(env, dstPtr, produced);
-    if (result != nullptr) {
-        state->outputScratch.setSize(produced);
-    }
-    return result;
+    return copyByteArrayToJava(env, scratch.data(), produced);
 } catch (...) {
     translateOpenZLException(env, operation);
     return nullptr;

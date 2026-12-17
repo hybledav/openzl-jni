@@ -1,12 +1,15 @@
 package io.github.hybledav;
 
 import com.google.protobuf.ByteString;
+import java.nio.ByteBuffer;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenZLStructuredProtoInputsTest {
     @Test
@@ -46,6 +49,39 @@ class OpenZLStructuredProtoInputsTest {
         inputs.reset();
         assertNull(fieldsOf(inputs)[0]);
         assertNull(fieldsOf(inputs)[1]);
+    }
+
+    @Test
+    void trimsLargeControlsAndReusesSmallControlsAfterReset() throws ReflectiveOperationException {
+        var inputs = new OpenZLStructuredProtoInputs();
+        int retentionLimit = 256 * 1024;
+        for (int i = 0; i <= retentionLimit / Integer.BYTES; i++) {
+            inputs.writeRepeatedMessageHeader(1, 0);
+        }
+        inputs.writeStop();
+        String[] controls = {"fieldIds", "fieldTypes", "fieldLengths"};
+        var large = new ByteBuffer[controls.length];
+        for (int i = 0; i < controls.length; i++) {
+            large[i] = controlBuffer(inputs, controls[i]);
+            assertTrue(large[i].capacity() > retentionLimit);
+        }
+
+        inputs.reset();
+        var small = new ByteBuffer[controls.length];
+        for (int i = 0; i < controls.length; i++) {
+            small[i] = controlBuffer(inputs, controls[i]);
+            assertNotSame(large[i], small[i]);
+            assertTrue(small[i].capacity() <= retentionLimit);
+        }
+        writeNextMessage(inputs);
+        var fresh = new OpenZLStructuredProtoInputs();
+        writeNextMessage(fresh);
+        assertArrayEquals(fresh.snapshot(), inputs.snapshot());
+
+        inputs.reset();
+        for (int i = 0; i < controls.length; i++) {
+            assertSame(small[i], controlBuffer(inputs, controls[i]));
+        }
     }
 
     @Test
@@ -91,6 +127,16 @@ class OpenZLStructuredProtoInputsTest {
         var fields = OpenZLStructuredProtoInputs.class.getDeclaredField("fields");
         fields.setAccessible(true);
         return (OpenZLStructuredProtoInputs.FieldStream[]) fields.get(inputs);
+    }
+
+    private static ByteBuffer controlBuffer(OpenZLStructuredProtoInputs inputs, String name)
+            throws ReflectiveOperationException {
+        var accumulatorField = OpenZLStructuredProtoInputs.class.getDeclaredField(name);
+        accumulatorField.setAccessible(true);
+        var accumulator = accumulatorField.get(inputs);
+        var dataField = accumulator.getClass().getDeclaredField("data");
+        dataField.setAccessible(true);
+        return (ByteBuffer) dataField.get(accumulator);
     }
 
     private static void writeNextMessage(OpenZLStructuredProtoInputs inputs) {

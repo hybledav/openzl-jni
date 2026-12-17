@@ -103,7 +103,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
 
     const size_t len = static_cast<size_t>(env->GetArrayLength(input));
     const size_t bound = ZL_compressBound(len);
-    uint8_t* dstPtr = state->outputScratch.ensure(bound);
+    auto scratch = state->outputScratch.acquire(bound);
     ZL_Report result{};
     {
         const auto source = byteArrayElements(env, input);
@@ -111,7 +111,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
             throwArrayAllocationError(env);
             return nullptr;
         }
-        result = ZL_CCtx_compress(state->cctx, dstPtr, bound, source.get(), len);
+        result = ZL_CCtx_compress(state->cctx, scratch.data(), bound, source.get(), len);
     }
 
     if (ZL_isError(result)) {
@@ -120,11 +120,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     }
 
     const size_t compressedSize = ZL_RES_value(result);
-    auto output = copyByteArrayToJava(env, dstPtr, compressedSize);
-    if (output != nullptr) {
-        state->outputScratch.setSize(compressedSize);
-    }
-    return output;
+    return copyByteArrayToJava(env, scratch.data(), compressedSize);
 } catch (...) {
     translateOpenZLException(env, "compress");
     return nullptr;
@@ -145,6 +141,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
 
     const jsize len = env->GetArrayLength(input);
     size_t outCap;
+    NativeState::ScratchBuffer::Checkout scratch;
     ZL_Report result{};
     {
         const auto source = byteArrayElements(env, input);
@@ -162,8 +159,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
 
         outCap = ZL_RES_value(sizeReport);
         checkedJavaArraySize(outCap);
-        uint8_t* dstPtr = state->outputScratch.ensure(outCap);
-        result = ZL_DCtx_decompress(state->dctx, dstPtr, outCap, source.get(), static_cast<size_t>(len));
+        scratch = state->outputScratch.acquire(outCap);
+        result = ZL_DCtx_decompress(state->dctx, scratch.data(), outCap, source.get(), static_cast<size_t>(len));
     }
 
     if (ZL_isError(result)) {
@@ -172,11 +169,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     }
 
     const size_t decompressedSize = ZL_RES_value(result);
-    auto output = copyByteArrayToJava(env, state->outputScratch.ptr(), decompressedSize);
-    if (output != nullptr) {
-        state->outputScratch.setSize(decompressedSize);
-    }
-    return output;
+    return copyByteArrayToJava(env, scratch.data(), decompressedSize);
 } catch (...) {
     translateOpenZLException(env, "decompress");
     return nullptr;
