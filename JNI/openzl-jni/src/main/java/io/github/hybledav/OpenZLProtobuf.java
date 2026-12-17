@@ -2,14 +2,14 @@ package io.github.hybledav;
 
 import com.google.protobuf.DescriptorProtos;
 import com.google.protobuf.Descriptors;
-import com.google.protobuf.InvalidProtocolBufferException;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
-import java.util.HashSet;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.WeakHashMap;
 
 /**
  * Bridging helpers for OpenZL's Protobuf support. The native implementation mirrors the
@@ -20,7 +20,8 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class OpenZLProtobuf {
     private OpenZLProtobuf() {}
 
-    private static final Set<String> REGISTERED_FILE_NAMES = ConcurrentHashMap.newKeySet();
+    private static final Set<Descriptors.FileDescriptor> REGISTERED_DESCRIPTORS =
+            Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
 
     /** Bounds serialized protobuf, decoded streams, and reflection reconstruction of a legacy frame. */
     public static byte[] decompress(byte[] frame, Descriptors.Descriptor descriptor, int maxWireBytes,
@@ -599,6 +600,7 @@ public final class OpenZLProtobuf {
 
     /**
      * Registers all descriptors reachable from the supplied descriptor.
+     * @throws IllegalArgumentException if a file name is already registered with a different schema
      */
     public static void registerSchema(Descriptors.Descriptor descriptor) {
         Objects.requireNonNull(descriptor, "descriptor");
@@ -607,71 +609,44 @@ public final class OpenZLProtobuf {
 
     public static void registerSchema(Descriptors.FileDescriptor fileDescriptor) {
         Objects.requireNonNull(fileDescriptor, "fileDescriptor");
-        Set<String> fileNames = new HashSet<>();
-        collectFileNames(fileDescriptor, fileNames);
-        if (fileNames.isEmpty()) {
+        if (REGISTERED_DESCRIPTORS.contains(fileDescriptor)) {
             return;
         }
-        synchronized (REGISTERED_FILE_NAMES) {
-            if (REGISTERED_FILE_NAMES.containsAll(fileNames)) {
-                return;
-            }
-        }
-        DescriptorProtos.FileDescriptorSet descriptorSet = buildDescriptorSet(fileDescriptor);
-        registerSchemaInternal(descriptorSet, fileNames);
+        registerSchema(buildDescriptorSet(fileDescriptor).toByteArray());
+        REGISTERED_DESCRIPTORS.add(fileDescriptor);
     }
 
+    /**
+     * Registers the files in a serialized protobuf descriptor set.
+     * @throws IllegalArgumentException if the set is malformed or redefines a registered file
+     */
     public static void registerSchema(byte[] descriptorSet) {
         Objects.requireNonNull(descriptorSet, "descriptorSet");
-        DescriptorProtos.FileDescriptorSet set;
-        try {
-            set = DescriptorProtos.FileDescriptorSet.parseFrom(descriptorSet);
-        } catch (InvalidProtocolBufferException e) {
-            throw new IllegalArgumentException("Invalid descriptor set", e);
-        }
-        if (set.getFileCount() == 0) {
+        if (descriptorSet.length == 0) {
             return;
         }
-        Set<String> fileNames = new HashSet<>();
-        for (DescriptorProtos.FileDescriptorProto file : set.getFileList()) {
-            fileNames.add(file.getName());
-        }
-        registerSchemaInternal(set, fileNames);
+        OpenZLNative.load();
+        registerSchemaNative(descriptorSet);
     }
 
     private static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
             Descriptors.FileDescriptor file) {
         DescriptorProtos.FileDescriptorSet.Builder builder =
                 DescriptorProtos.FileDescriptorSet.newBuilder();
-        Set<String> seen = new HashSet<>();
+        Set<Descriptors.FileDescriptor> seen = Collections.newSetFromMap(new IdentityHashMap<>());
         collectFileDescriptors(file, builder, seen);
         return builder.build();
     }
 
     private static void collectFileDescriptors(Descriptors.FileDescriptor file,
             DescriptorProtos.FileDescriptorSet.Builder builder,
-            Set<String> seen) {
-        if (file == null) {
-            return;
-        }
-        if (!seen.add(file.getName())) {
+            Set<Descriptors.FileDescriptor> seen) {
+        if (!seen.add(file)) {
             return;
         }
         builder.addFile(file.toProto());
         for (Descriptors.FileDescriptor dependency : file.getDependencies()) {
             collectFileDescriptors(dependency, builder, seen);
-        }
-    }
-
-    private static void collectFileNames(Descriptors.FileDescriptor file, Set<String> sink) {
-        if (file == null) {
-            return;
-        }
-        if (!sink.add(file.getName())) {
-            return;
-        }
-        for (Descriptors.FileDescriptor dependency : file.getDependencies()) {
-            collectFileNames(dependency, sink);
         }
     }
 
@@ -798,22 +773,6 @@ public final class OpenZLProtobuf {
 
         public long calls() {
             return calls;
-        }
-    }
-
-    private static void registerSchemaInternal(
-            DescriptorProtos.FileDescriptorSet descriptorSet,
-            Set<String> fileNames) {
-        if (descriptorSet == null || descriptorSet.getFileCount() == 0 || fileNames.isEmpty()) {
-            return;
-        }
-        synchronized (REGISTERED_FILE_NAMES) {
-            if (REGISTERED_FILE_NAMES.containsAll(fileNames)) {
-                return;
-            }
-            OpenZLNative.load();
-            registerSchemaNative(descriptorSet.toByteArray());
-            REGISTERED_FILE_NAMES.addAll(fileNames);
         }
     }
 
