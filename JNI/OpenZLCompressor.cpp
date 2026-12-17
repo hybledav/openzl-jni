@@ -1,5 +1,6 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLNativeSupport.h"
+#include "absl/strings/escaping.h"
 #include "openzl/cpp/CParam.hpp"
 #include "openzl/cpp/CCtx.hpp"
 #include "openzl/cpp/Compressor.hpp"
@@ -333,20 +334,15 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_serializeCompressorNative(
-        JNIEnv* env, jobject obj)
+        JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "serializeCompressor")) return nullptr;
-    try {
-        const auto bytes = state->compressor.serialize();
-        jbyteArray output = env->NewByteArray(static_cast<jsize>(bytes.size()));
-        if (output) env->SetByteArrayRegion(output, 0, static_cast<jsize>(bytes.size()),
-                reinterpret_cast<const jbyte*>(bytes.data()));
-        return output;
-    } catch (const std::exception& ex) {
-        throwIllegalState(env, ex.what());
-        return nullptr;
-    }
+    const auto bytes = state->compressor.serialize();
+    return copyByteArrayToJava(env, bytes.data(), bytes.size());
+} catch (...) {
+    translateOpenZLException(env, "serializeCompressor");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_nativeCreate(JNIEnv*, jobject, jint graphOrdinal)
@@ -387,14 +383,21 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getPa
     return state->compressor.getParameter(static_cast<openzl::CParam>(param));
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serialize(JNIEnv* env, jobject obj)
+extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serialize(JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
+    if (env->ExceptionCheck()) {
+        return nullptr;
+    }
     if (!ensureState(state, "serialize")) {
         return env->NewStringUTF("");
     }
-    std::string result = state->compressor.serialize();
-    return env->NewStringUTF(result.c_str());
+    const auto encoded = absl::Base64Escape(state->compressor.serialize());
+    checkedJavaArraySize(encoded.size());
+    return env->NewStringUTF(encoded.c_str());
+} catch (...) {
+    translateOpenZLException(env, "serialize");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serializeToJson(JNIEnv* env, jobject obj)

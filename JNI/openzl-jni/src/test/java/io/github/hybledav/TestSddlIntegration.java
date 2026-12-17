@@ -4,7 +4,9 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Map;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
 
 class TestSddlIntegration {
@@ -49,7 +51,7 @@ class TestSddlIntegration {
 
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             assertDoesNotThrow(() -> compressor.configureSddl(compiled));
-            assertNotNull(compressor.serialize());
+            assertNotNull(compressor.serializeCompressor());
             assertNotNull(compressor.serializeToJson());
         }
     }
@@ -149,18 +151,23 @@ class TestSddlIntegration {
     }
 
     @Test
-    void configureSddlUpdatesSerializedRepresentation() {
+    @SuppressWarnings("deprecation")
+    void configuredSddlSerializesAllGraphBytesIncludingEmbeddedZero() {
         byte[] compiled = compile(SIMPLE_SDDL);
 
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {
-            String before = compressor.serialize();
+            byte[] before = compressor.serializeCompressor();
             String beforeJson = compressor.serializeToJson();
             compressor.configureSddl(compiled);
-            String serialized = compressor.serialize();
+            byte[] serialized = compressor.serializeCompressor();
+            assertFalse(Arrays.equals(before, serialized));
+            assertTrue(IntStream.range(0, serialized.length - 1).anyMatch(i -> serialized[i] == 0),
+                    "The SDDL graph fixture must contain an embedded zero byte");
+            String encoded = compressor.serialize();
+            assertEquals(Base64.getEncoder().encodeToString(serialized), encoded);
+            assertArrayEquals(serialized, Base64.getDecoder().decode(encoded));
             String json = compressor.serializeToJson();
-            assertNotNull(serialized);
             assertNotNull(json);
-            assertNotEquals(before, serialized);
             assertNotEquals(beforeJson, json);
         }
     }
@@ -171,13 +178,11 @@ class TestSddlIntegration {
 
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             compressor.configureSddl(compiled);
-            String first = compressor.serialize();
+            byte[] first = compressor.serializeCompressor();
+            assertNotNull(first);
             compressor.reset();
             compressor.configureSddl(compiled);
-            String second = compressor.serialize();
-            assertNotNull(first);
-            assertNotNull(second);
-            assertEquals(first, second);
+            assertArrayEquals(first, compressor.serializeCompressor());
         }
     }
 

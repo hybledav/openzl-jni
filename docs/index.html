@@ -452,10 +452,11 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
 }</code></pre>
           <p>
             <code>OpenZLCompressionInfo</code> also exposes <code>compressionRatio()</code>, the inferred <code>OpenZLGraph</code>, and
-            optional element counts for structured frames. Use <code>serialize()</code>
-            or <code>serializeToJson()</code> for inspection. Use
+            optional element counts for structured frames. Use <code>serializeToJson()</code>
+            to inspect the configured graph. Use
             <a href="#saved-graphs"><code>serializeCompressor()</code></a> for binary
-            graph persistence, saving any dictionary bundle separately.
+            graph persistence and keep the profile name and any dictionary bundle needed to reload it.
+            The deprecated <code>serialize()</code> returns the graph bytes as Base64.
           </p>
         </section>
 
