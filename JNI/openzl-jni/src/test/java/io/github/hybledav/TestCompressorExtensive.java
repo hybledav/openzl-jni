@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Random;
 import org.junit.jupiter.api.Test;
 
@@ -123,22 +124,36 @@ class TestCompressorExtensive {
     }
 
     @Test
-    void decompressCorruptedThrows() {
-        byte[] payload = "test-data".getBytes(StandardCharsets.UTF_8);
-        try (OpenZLCompressor c = new OpenZLCompressor()) {
-            c.configureProfile(OpenZLProfile.SERIAL, java.util.Map.of());
-            byte[] comp = c.compress(payload);
-            assertNotNull(comp);
-            // corrupt a byte
-            comp[comp.length / 2] ^= 0xFF;
-            try {
-                byte[] out = c.decompress(comp);
-                // If decompression didn't throw, ensure the output is not equal to original
-                // (i.e. corruption was detected in content)
-                assertFalse(java.util.Arrays.equals(payload, out), "Decompressed data equals original despite corruption");
-            } catch (IllegalStateException ex) {
-                // acceptable path: decompression failed due to corruption
+    void contentChecksumRejectsChangedStoredDataAndAllowsNextDecode() {
+        byte[] payload = new byte[64];
+        new Random(42).nextBytes(payload);
+        try (OpenZLCompressor c = new OpenZLCompressor(OpenZLGraph.STORE)) {
+            c.setCompressionOptions(CompressionOptions.builder()
+                    .compressedChecksum(ParameterSwitch.DISABLED)
+                    .contentChecksum(ParameterSwitch.ENABLED)
+                    .storeOnExpansion(ParameterSwitch.DISABLED)
+                    .build());
+            c.setDecompressionOptions(DecompressionOptions.builder()
+                    .checkCompressedChecksum(ParameterSwitch.DISABLED)
+                    .checkContentChecksum(ParameterSwitch.ENABLED)
+                    .build());
+            byte[] frame = c.compress(payload);
+            assertNotNull(frame);
+
+            // Locate the verbatim STORE payload so the frame structure stays intact.
+            int offset = 0;
+            while (offset <= frame.length - payload.length
+                    && !Arrays.equals(frame, offset, offset + payload.length, payload, 0, payload.length)) {
+                offset++;
             }
+            assertTrue(offset <= frame.length - payload.length, "STORE frame should contain the original payload");
+            byte[] changed = frame.clone();
+            changed[offset + payload.length / 2] ^= 1;
+
+            byte[] output = new byte[payload.length];
+            assertThrows(IllegalStateException.class, () -> c.decompress(changed, output));
+            assertEquals(payload.length, c.decompress(frame, output));
+            assertArrayEquals(payload, output);
         }
     }
 
