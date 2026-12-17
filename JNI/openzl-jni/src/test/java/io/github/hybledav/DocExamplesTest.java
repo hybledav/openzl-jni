@@ -69,7 +69,7 @@ class DocExamplesTest {
             assertArrayEquals(readings, restored);
 
             OpenZLCompressionInfo info = compressor.inspect(compressed);
-            assertEquals(OpenZLGraph.NUMERIC, info.graph());
+            assertEquals(OpenZLGraph.UNKNOWN, info.graph());
             assertEquals(OpenZLCompressionInfo.DataFlavor.NUMERIC, info.flavor());
         }
     }

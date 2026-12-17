@@ -37,7 +37,7 @@ class TestCompressorNumericVariants {
             assertNotNull(compressedInts);
             assertArrayEquals(ints, compressor.decompressInts(compressedInts));
             OpenZLCompressionInfo infoInts = compressor.inspect(compressedInts);
-            assertEquals(OpenZLGraph.NUMERIC, infoInts.graph());
+            assertEquals(OpenZLGraph.UNKNOWN, infoInts.graph());
             assertEquals(OpenZLCompressionInfo.DataFlavor.NUMERIC, infoInts.flavor());
             infoInts.elementCount().ifPresent(count -> assertEquals(ints.length, count));
             assertEquals((long) ints.length * Integer.BYTES, infoInts.originalSize());

@@ -27,7 +27,7 @@ class TestCompressorAdvanced {
 
             OpenZLCompressionInfo info = compressor.inspect(compressed);
             assertEquals(OpenZLCompressionInfo.DataFlavor.NUMERIC, info.flavor());
-            assertEquals(OpenZLGraph.NUMERIC, info.graph());
+            assertEquals(OpenZLGraph.UNKNOWN, info.graph());
             OptionalLong count = info.elementCount();
             count.ifPresent(value -> assertEquals(ints.length, value));
             assertEquals(ints.length * (long) Integer.BYTES, info.originalSize());

@@ -200,6 +200,18 @@ class TestOpenZL03Training {
     }
 
     @Test
+    void bruteForceRejectsAnUnknownInspectionGraph() {
+        try (var compressor = new OpenZLCompressor()) {
+            var inspected = compressor.inspect(compressor.compress(samples[0])).graph();
+            assertEquals(OpenZLGraph.UNKNOWN, inspected);
+            assertThrows(IllegalArgumentException.class,
+                    () -> compressor.configureBruteForce(OpenZLGraph.AUTO, inspected));
+            compressor.configureBruteForce(OpenZLGraph.AUTO, OpenZLGraph.STORE);
+            assertArrayEquals(samples[0], compressor.decompress(compressor.compress(samples[0])));
+        }
+    }
+
+    @Test
     void bruteForceGraphCanBeSerializedAndReloaded() {
         byte[] graph;
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {

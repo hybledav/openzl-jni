@@ -12,7 +12,8 @@ class TestOpenZLGraphMapping {
     }
 
     @Test
-    void unknownIdFallsBackToAuto() {
-        assertEquals(OpenZLGraph.AUTO, OpenZLGraph.fromNativeId(9999));
+    void unknownIdDoesNotSelectACompressorGraph() {
+        assertEquals(OpenZLGraph.UNKNOWN, OpenZLGraph.fromNativeId(9999));
+        assertThrows(IllegalArgumentException.class, () -> new OpenZLCompressor(OpenZLGraph.UNKNOWN));
     }
 }

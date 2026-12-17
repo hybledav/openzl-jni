@@ -219,14 +219,14 @@ class TestCompressorExtensive {
     }
 
     @Test
-    void metadataInspectSerial() {
+    void inspectingStoredSerialFrameDoesNotGuessItsGraph() {
         byte[] payload = "inspect-me".getBytes(StandardCharsets.UTF_8);
-        try (OpenZLCompressor c = new OpenZLCompressor()) {
-            c.configureProfile(OpenZLProfile.SERIAL, java.util.Map.of());
+        try (OpenZLCompressor c = new OpenZLCompressor(OpenZLGraph.STORE)) {
             byte[] comp = c.compress(payload);
             OpenZLCompressionInfo info = c.inspect(comp);
-            assertNotNull(info);
-            assertEquals(OpenZLGraph.ZSTD, info.graph());
+            assertEquals(OpenZLCompressionInfo.DataFlavor.SERIAL, info.flavor());
+            assertEquals(payload.length, info.originalSize());
+            assertEquals(OpenZLGraph.UNKNOWN, info.graph());
         }
     }
 

@@ -8,6 +8,7 @@ import java.util.Locale;
  * The values map to the builtin graphs provided by the native library. The {@code id}
  * associated with each entry is used on the JNI boundary; the actual {@code ZL_GraphID}
  * values are resolved on the native side so we are resilient to upstream renumbering.
+ * {@link #UNKNOWN} is an inspection result and cannot be selected for compression.
  */
 public enum OpenZLGraph {
     AUTO(-1, "auto", "Allow OpenZL to pick the default graph (currently zstd)."),
@@ -20,7 +21,8 @@ public enum OpenZLGraph {
     HUFFMAN(6, "huffman", "Huffman entropy coding pipeline."),
     ENTROPY(7, "entropy", "Generic entropy stage without transforms."),
     CONSTANT(8, "constant", "Fast path for nearly constant inputs."),
-    TRANSFORMER_NUMERIC(9, "transformer_numeric", "Neural selector for numeric compression graphs.");
+    TRANSFORMER_NUMERIC(9, "transformer_numeric", "Neural selector for numeric compression graphs."),
+    UNKNOWN(-2, "unknown", "The frame does not identify its encoder graph.");
 
     private final int id;
     private final String displayName;
@@ -55,8 +57,7 @@ public enum OpenZLGraph {
     }
 
     /**
-     * Maps the ordinal supplied by native code back to an enum instance. Unknown ids
-     * are mapped to {@link #AUTO}, signalling that the graph could not be inferred.
+     * Maps the identifier supplied by native code back to an enum instance.
      */
     static OpenZLGraph fromNativeId(int nativeId) {
         for (OpenZLGraph graph : values()) {
@@ -64,7 +65,7 @@ public enum OpenZLGraph {
                 return graph;
             }
         }
-        return AUTO;
+        return UNKNOWN;
     }
 
     @Override
