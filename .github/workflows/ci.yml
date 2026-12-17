@@ -214,6 +214,12 @@ jobs:
             -Dplatform.classifier=${{ matrix.classifier }} \
             -Dgpg.skip=true -DskipTests clean package
 
+      - name: Verify packaged JNI exports
+        shell: bash
+        run: |
+          python3 scripts/check_jni_exports.py \
+            --native-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-${{ matrix.classifier }}.jar"
+
       - name: Verify packaged license texts
         shell: bash
         run: |
@@ -317,6 +323,7 @@ jobs:
           test_jar="${RUNNER_TEMP}/stripped-${CLASSIFIER}.jar"
           cp "${base}-${CLASSIFIER}.jar" "${test_jar}"
           jar --update --file "${test_jar}" -C "${central}" "${native}"
+          python3 scripts/check_jni_exports.py --native-jar "${test_jar}"
           python3 scripts/validate_native.py --base-jar "${base}.jar" \
             --native-jar "${test_jar}" --count 200 --output "${RUNNER_TEMP}/openzl-stripped-validation"
 

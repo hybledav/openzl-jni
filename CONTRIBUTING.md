@@ -27,6 +27,18 @@ mvn -f JNI/pom.xml -pl openzl-jni -am -Dnative.build=true -Dgpg.skip=true clean 
 - Add or update tests whenever behaviour changes; large features without test
   coverage are unlikely to be merged.
 
+### JNI declarations
+
+When a Java native declaration changes, regenerate the headers for all main Java
+sources with `javac -h` and replace the files under `JNI/generated`. Use the
+module's Protobuf dependency as the classpath and Java release 11, as in the
+Maven compiler configuration. The JNI parity test compares checked headers with
+fresh compiler output. Compatibility exports without Java declarations belong
+in `JNI/OpenZLLegacyJni.h`.
+
+Run `python3 scripts/check_jni_exports.py --native-jar <classifier.jar>` to verify
+the packaged library. It uses `nm` on Linux and macOS and MinGW `objdump` on Windows.
+
 ## Coding Guidelines
 
 - Match the existing code style in each language; avoid sweeping reformatting

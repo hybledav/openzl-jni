@@ -1,4 +1,5 @@
 #include "OpenZLProtobuf.h"
+#include "OpenZLLegacyJni.h"
 #include "OpenZLNativeSupport.h"
 #include "OpenZLTypedFrame.h"
 

@@ -1,6 +1,7 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLNativeSupport.h"
 #include "OpenZLTypedFrame.h"
+#include "generated/io_github_hybledav_OpenZLDecodedStreams.h"
 #include "openzl/cpp/CCtx.hpp"
 #include "openzl/cpp/DCtx.hpp"
 #include "openzl/cpp/Input.hpp"

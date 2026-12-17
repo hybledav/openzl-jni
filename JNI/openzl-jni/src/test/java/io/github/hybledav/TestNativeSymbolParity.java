@@ -1,15 +1,22 @@
 package io.github.hybledav;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import javax.tools.ToolProvider;
+import java.io.StringWriter;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -17,20 +24,46 @@ import static org.junit.jupiter.api.Assertions.fail;
 public class TestNativeSymbolParity {
 
     @Test
-    public void headerContainsOpenZLCompressorNativeMethods() throws Exception {
-        String header = Files.readString(Path.of("..", "OpenZLCompressor.h"));
-
-        Method[] nativeMethods = Arrays.stream(OpenZLCompressor.class.getDeclaredMethods())
-                .filter(m -> Modifier.isNative(m.getModifiers()))
-                .toArray(Method[]::new);
-
-        for (Method method : nativeMethods) {
-            String symbol = "Java_io_github_hybledav_OpenZLCompressor_" + method.getName();
-            assertTrue(
-                    header.contains(symbol),
-                    () -> "Missing JNI header declaration for native method: "
-                            + method.getName() + " (expected token: " + symbol + ")");
+    public void checkedHeadersMatchEveryJavaNativeDeclaration(@TempDir Path temp) throws Exception {
+        Path freshHeaders = Files.createDirectory(temp.resolve("headers"));
+        Path classes = Files.createDirectory(temp.resolve("classes"));
+        Path checkedHeaders = Path.of("..", "generated");
+        List<Path> sources;
+        try (var files = Files.walk(Path.of("src", "main", "java"))) {
+            sources = files.filter(path -> path.toString().endsWith(".java"))
+                    .sorted().collect(Collectors.toList());
         }
+
+        var compiler = ToolProvider.getSystemJavaCompiler();
+        assertNotNull(compiler, "JNI declaration verification requires a JDK");
+        var diagnostics = new StringWriter();
+        var options = List.of("--release", "11", "-proc:none",
+                "-classpath", System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")),
+                "-d", classes.toString(), "-h", freshHeaders.toString());
+        try (var fileManager = compiler.getStandardFileManager(null, null, StandardCharsets.UTF_8)) {
+            boolean compiled = compiler.getTask(diagnostics, fileManager, null, options, null,
+                    fileManager.getJavaFileObjectsFromPaths(sources)).call();
+            assertTrue(compiled, diagnostics::toString);
+        }
+
+        Set<String> expected = headerNames(freshHeaders);
+        assertTrue(!expected.isEmpty(), "javac did not generate any JNI headers");
+        assertEquals(expected, headerNames(checkedHeaders), "JNI header files differ from javac -h output");
+        for (String filename : expected) {
+            assertEquals(readHeader(freshHeaders.resolve(filename)), readHeader(checkedHeaders.resolve(filename)),
+                    "JNI declarations differ in " + filename + ". Regenerate the headers with javac -h.");
+        }
+    }
+
+    private static Set<String> headerNames(Path directory) throws Exception {
+        try (var files = Files.list(directory)) {
+            return files.map(path -> path.getFileName().toString()).filter(name -> name.endsWith(".h"))
+                    .collect(Collectors.toCollection(TreeSet::new));
+        }
+    }
+
+    private static String readHeader(Path path) throws Exception {
+        return Files.readString(path).replace("\r\n", "\n");
     }
 
     @Test
