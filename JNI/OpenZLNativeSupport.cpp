@@ -312,6 +312,35 @@ void throwNew(JNIEnv* env, jclass clazz, const char* message)
     }
 }
 
+void throwArrayAllocationError(JNIEnv* env)
+{
+    if (!env->ExceptionCheck()) {
+        throwNew(env, JniRefs().outOfMemoryError, "Unable to allocate or access Java array");
+    }
+}
+
+jsize checkedJavaArraySize(size_t size)
+{
+    if (size > static_cast<size_t>(std::numeric_limits<jsize>::max())) {
+        throw std::length_error("Output exceeds Java array limit");
+    }
+    return static_cast<jsize>(size);
+}
+
+jbyteArray copyByteArrayToJava(JNIEnv* env, const void* data, size_t size)
+{
+    const jsize length = checkedJavaArraySize(size);
+    jbyteArray result = env->NewByteArray(length);
+    if (result == nullptr) {
+        throwArrayAllocationError(env);
+        return nullptr;
+    }
+    if (length > 0) {
+        env->SetByteArrayRegion(result, 0, length, static_cast<const jbyte*>(data));
+    }
+    return env->ExceptionCheck() ? nullptr : result;
+}
+
 void throwIllegalState(JNIEnv* env, const std::string& message)
 {
     auto& refs = JniRefs();
