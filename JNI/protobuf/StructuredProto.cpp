@@ -848,7 +848,10 @@ void StructuredProtoCompressor::configure()
 {
     cctx_.setParameter(CParam::StickyParameters, 1);
     cctx_.setParameter(CParam::CompressionLevel, 1);
-    cctx_.setParameter(CParam::FormatVersion, ZL_MAX_FORMAT_VERSION);
+    // Older serialized graphs can leave the version unspecified.
+    if (compressor_.getParameter(CParam::FormatVersion) == 0) {
+        cctx_.setParameter(CParam::FormatVersion, ZL_MAX_FORMAT_VERSION);
+    }
     cctx_.refCompressor(compressor_);
 }
 
@@ -955,6 +958,10 @@ std::vector<std::string> trainStructuredProto(
     if (options.maxTimeSecs > 0) {
         params.maxTimeSecs = static_cast<size_t>(options.maxTimeSecs);
     }
+    if (options.maxNumCandidates > 0) {
+        // Pareto pruning needs two points for each of its three objectives.
+        params.maxNumCandidates = static_cast<size_t>(std::max(6, options.maxNumCandidates));
+    }
     params.paretoFrontier = options.pareto;
     params.compressorGenFunc = [&descriptor](
             openzl::poly::string_view serialized,
@@ -964,8 +971,12 @@ std::vector<std::string> trainStructuredProto(
         return up;
     };
 
-    baseCompressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
+    baseCompressor.setParameter(openzl::CParam::FormatVersion,
+            options.formatVersion == 0 ? ZL_getDefaultEncodingVersion() : options.formatVersion);
     auto trained = openzl::training::train(multiInputs, baseCompressor, params);
+    if (options.maxNumCandidates > 0 && trained.size() > static_cast<size_t>(options.maxNumCandidates)) {
+        trained.resize(static_cast<size_t>(options.maxNumCandidates));
+    }
 
     std::vector<std::string> graphs;
     graphs.reserve(trained.size());

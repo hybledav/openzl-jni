@@ -685,10 +685,14 @@ try (OpenZLCompressor writer = new OpenZLCompressor()) {
               OpenZL 0.2.0. Dictionary bundles require a newer frame format.</li>
             <li>Numeric graphs serialized by OpenZL 0.3.0 require OpenZL 0.3.0
               even if their encoded frames target format 24.</li>
-            <li>Set <code>TrainOptions.formatVersion = 24</code> before training
-              for older readers. Pass the resulting graph to the Protobuf
-              conversion overload that accepts a trained compressor.
+            <li>For Protobuf conversion, set <code>TrainOptions.formatVersion = 24</code>
+              before calling <code>OpenZLProtobuf.train</code>. Pass the resulting
+              graph to the conversion overload that accepts a trained compressor.
               Automatic Protobuf conversion defaults to format 27.</li>
+            <li><code>OpenZLStructuredProtobuf.train</code> produces graphs for
+              structured field streams. Its compression methods use the trained
+              frame version when given that graph. Structured training rejects
+              versions unsupported by its graphs and dictionary training.</li>
           </ul>
           <p id="unreleased-interfaces">The API reference covers typed inputs,
             compressor options and dictionary providers.

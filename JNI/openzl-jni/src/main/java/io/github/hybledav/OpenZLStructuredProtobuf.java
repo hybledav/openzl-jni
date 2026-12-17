@@ -158,6 +158,13 @@ public final class OpenZLStructuredProtobuf {
         }
     }
 
+    /**
+     * Trains self-contained field-stream graphs. The returned graphs retain the requested
+     * frame format when passed to the structured compression methods.
+     *
+     * @throws IllegalArgumentException if the options request dictionary training, an
+     *         unsupported frame format, or a negative training limit
+     */
     public static byte[][] train(byte[][] samples, TrainOptions options, Descriptors.Descriptor descriptor) {
         if (samples == null) {
             throw new NullPointerException("samples");
@@ -171,13 +178,16 @@ public final class OpenZLStructuredProtobuf {
             }
         }
         TrainOptions opts = options == null ? new TrainOptions() : options;
+        opts.requireSelfContained();
         OpenZLNative.load();
-        byte[][] trained = trainStructuredNative(
+        byte[][] trained = trainStructuredWithOptionsNative(
                 samples,
                 opts.maxTimeSecs,
                 opts.threads,
                 opts.numSamples,
                 opts.paretoFrontier,
+                opts.maxNumCandidates,
+                opts.formatVersion,
                 descriptor.getFullName());
         if (trained == null) {
             throw new IllegalStateException("Native structured protobuf training failed");
@@ -215,6 +225,8 @@ public final class OpenZLStructuredProtobuf {
             long maxWorkingBytes);
     private static native byte[] reconstructBoundedNative(long handle, String typeName, int maxWireBytes,
             long maxWorkingBytes);
-    private static native byte[][] trainStructuredNative(byte[][] samples, int maxTimeSecs, int threads, int numSamples, boolean paretoFrontier, String typeName);
+    private static native byte[][] trainStructuredWithOptionsNative(byte[][] samples, int maxTimeSecs,
+            int threads, int numSamples, boolean paretoFrontier, int maxNumCandidates, int formatVersion,
+            String typeName);
     private static native byte[] compressStructuredSampleNative(byte[] sample, byte[] compressor, String typeName);
 }

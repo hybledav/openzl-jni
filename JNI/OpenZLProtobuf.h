@@ -17,6 +17,10 @@ JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertDirectIntoN
         jobject, jint, jint, jint, jbyteArray, jstring, jobject, jint, jint);
 JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_directIntoProfileNative(JNIEnv*, jclass);
 JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_structuredProfileNative(JNIEnv*, jclass);
+JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredNative(JNIEnv*, jclass,
+        jobjectArray, jint, jint, jint, jboolean, jstring);
+JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredWithOptionsNative(
+        JNIEnv*, jclass, jobjectArray, jint, jint, jint, jboolean, jint, jint, jstring);
 JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_compressStructuredNative(JNIEnv*, jclass,
         jobject, jbyteArray, jstring);
 JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtoBridge_compressStructuredIntoNative(JNIEnv*, jclass,

@@ -222,6 +222,65 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void retainsTheTrainedFormatAndLimitsReturnedCandidates() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var input = sample(false);
+        byte[][] samples = {input.snapshot(), sample(true).snapshot()};
+        var options = new TrainOptions();
+        options.formatVersion = 24;
+        options.paretoFrontier = true;
+        options.maxNumCandidates = 1;
+        byte[][] graphs = OpenZLStructuredProtobuf.train(samples, options, batch);
+        assertEquals(1, graphs.length);
+
+        byte[] defaultFrame = OpenZLStructuredProtobuf.compress(input, null, batch);
+        byte[] expected = OpenZLStructuredProtobuf.decompress(defaultFrame, batch);
+        byte[] arrayFrame = OpenZLStructuredProtobuf.compress(input, graphs[0], batch);
+        byte[] sampleFrame = OpenZLStructuredProtobuf.compressSample(samples[0], graphs[0], batch);
+        var output = ByteBuffer.allocateDirect(4096);
+        int written = OpenZLStructuredProtobuf.compressInto(input, graphs[0], batch, output);
+        assertTrue(written > 0);
+        byte[] directFrame = new byte[written];
+        output.get(directFrame);
+
+        try (var inspector = new OpenZLCompressor()) {
+            assertEquals(27, inspector.inspect(defaultFrame).formatVersion());
+            for (byte[] frame : new byte[][] {arrayFrame, sampleFrame, directFrame}) {
+                assertEquals(24, inspector.inspect(frame).formatVersion());
+                assertArrayEquals(expected, OpenZLStructuredProtobuf.decompress(frame, batch));
+            }
+        }
+    }
+
+    @Test
+    void rejectsUnsupportedStructuredTrainingOptions() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        byte[][] samples = {sample(false).snapshot()};
+        var options = new TrainOptions();
+        options.dictionaryTraining = true;
+        var dictionary = assertThrows(IllegalArgumentException.class,
+                () -> OpenZLStructuredProtobuf.train(samples, options, batch));
+        assertTrue(dictionary.getMessage().contains("Dictionary bundles"));
+
+        options.dictionaryTraining = false;
+        options.maxNumCandidates = -1;
+        assertThrows(IllegalArgumentException.class,
+                () -> OpenZLStructuredProtobuf.train(samples, options, batch));
+
+        options.maxNumCandidates = 0;
+        options.formatVersion = Integer.MAX_VALUE;
+        assertThrows(IllegalArgumentException.class,
+                () -> OpenZLStructuredProtobuf.train(samples, options, batch));
+
+        // The engine recognizes format 8, but structured graphs require newer codecs.
+        options.formatVersion = 8;
+        assertThrows(IllegalArgumentException.class,
+                () -> OpenZLStructuredProtobuf.train(samples, options, batch));
+    }
+
+    @Test
     void acceptsOlderFramesThatOmitTheFinalStop() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);
