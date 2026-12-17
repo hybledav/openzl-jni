@@ -19,4 +19,28 @@ class TestCompressorSerialRoundTrip {
             assertArrayEquals(payload, restored);
         }
     }
+
+    @Test
+    void largeArrayOutputsSurviveScratchReleaseAndCompressorReuse() {
+        byte[] serial = new byte[2 * 1024 * 1024];
+        long[] numeric = new long[serial.length / Long.BYTES];
+        for (int i = 0; i < serial.length; i++) {
+            serial[i] = (byte) i;
+        }
+        for (int i = 0; i < numeric.length; i++) {
+            numeric[i] = i;
+        }
+
+        byte[] serialFrame;
+        try (var compressor = new OpenZLCompressor()) {
+            serialFrame = compressor.compress(serial);
+            assertArrayEquals(serial, compressor.decompress(serialFrame));
+        }
+        try (var compressor = new OpenZLCompressor(OpenZLGraph.NUMERIC)) {
+            assertArrayEquals(numeric, compressor.decompressLongs(compressor.compressLongs(numeric)));
+            compressor.reset();
+            assertArrayEquals(new long[] {3, 5}, compressor.decompressLongs(compressor.compressLongs(new long[] {3, 5})));
+            assertArrayEquals(serial, compressor.decompress(serialFrame));
+        }
+    }
 }

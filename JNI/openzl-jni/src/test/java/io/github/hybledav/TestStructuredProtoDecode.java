@@ -313,6 +313,33 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void compressesLargeControlStreamsBeforeReusingTheWorkspace() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        var items = batch.findFieldByNumber(1);
+        var item = item(items.getMessageType(), LABEL, 5);
+        var expected = DynamicMessage.newBuilder(batch);
+        var inputs = new OpenZLStructuredProtoInputs();
+        int path = OpenZLStructuredProtoInputs.extendPathHash(OpenZLStructuredProtoInputs.rootPathHash(), 1);
+        int labelTag = OpenZLStructuredProtoInputs.fieldTag(path, 1);
+        int valueTag = OpenZLStructuredProtoInputs.fieldTag(path, 2);
+        int rows = 24 * 1024;
+        inputs.writeRepeatedMessageHeader(1, rows);
+        for (int i = 0; i < rows; i++) {
+            inputs.writeStringField(1, labelTag, LABEL);
+            inputs.writeDoubleField(2, valueTag, 5);
+            inputs.writeStop();
+            expected.addRepeatedField(items, item);
+        }
+        inputs.writeStop();
+
+        var frame = OpenZLStructuredProtobuf.compress(inputs, null, batch);
+        assertArrayEquals(expected.build().toByteArray(), OpenZLStructuredProtobuf.decompress(frame, batch));
+        inputs.reset().writeStop();
+        var empty = OpenZLStructuredProtobuf.compress(inputs, null, batch);
+        assertArrayEquals(new byte[0], OpenZLStructuredProtobuf.decompress(empty, batch));
+    }
+
+    @Test
     void rejectsIncompleteStructuredMessages() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);

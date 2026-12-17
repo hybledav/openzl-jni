@@ -17,6 +17,7 @@ import java.util.Objects;
 public final class OpenZLStructuredProtoInputs {
     private static final int RETAINED_FIELD_BUFFER_BYTES = 1024 * 1024;
     private static final int MAX_RETAINED_STREAM_BYTES = 256 * 1024;
+    private static final int MAX_RETAINED_CONTROL_BYTES = 256 * 1024;
     private static final int SMALL_FIELD_BUFFER_BYTES = 16 * 1024;
     private static final int FNV_OFFSET_BASIS = 0x811c9dc5;
     private static final int FNV_PRIME = 0x01000193;
@@ -51,9 +52,9 @@ public final class OpenZLStructuredProtoInputs {
     private int scalarColumnCount;
 
     public OpenZLStructuredProtoInputs reset() {
-        fieldIds.reset();
-        fieldTypes.reset();
-        fieldLengths.reset();
+        fieldIds.resetControl();
+        fieldTypes.resetControl();
+        fieldLengths.resetControl();
         clearScalarColumns();
         int remaining = RETAINED_FIELD_BUFFER_BYTES;
         for (int i = 0; i < fieldCount; i++) {
@@ -75,15 +76,15 @@ public final class OpenZLStructuredProtoInputs {
     }
 
     public byte[] snapshot() {
-        int total = Integer.BYTES * 4
+        long total = (long) Integer.BYTES * 4
                 + fieldIds.size()
                 + fieldTypes.size()
                 + fieldLengths.size();
         for (int i = 0; i < fieldCount; i++) {
             FieldStream field = fields[i];
-            total += Integer.BYTES * 4 + field.data.size() + field.lengthsSize();
+            total += (long) Integer.BYTES * 4 + field.data.size() + field.lengthsSize();
         }
-        ByteBuffer out = ByteBuffer.allocate(total).order(ByteOrder.LITTLE_ENDIAN);
+        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(total)).order(ByteOrder.LITTLE_ENDIAN);
         out.putInt(fieldIds.size());
         out.putInt(fieldTypes.size());
         out.putInt(fieldLengths.size());
@@ -463,7 +464,8 @@ public final class OpenZLStructuredProtoInputs {
     }
 
     private static final class ByteAccumulator {
-        private ByteBuffer data = allocate(256);
+        private static final int INITIAL_CAPACITY = 256;
+        private ByteBuffer data = allocate(INITIAL_CAPACITY);
         private int size;
 
         int size() {
@@ -481,6 +483,13 @@ public final class OpenZLStructuredProtoInputs {
 
         void reset() {
             size = 0;
+        }
+
+        void resetControl() {
+            if (data.capacity() > MAX_RETAINED_CONTROL_BYTES) {
+                data = allocate(INITIAL_CAPACITY);
+            }
+            reset();
         }
 
         void copyTo(ByteBuffer target) {
@@ -544,14 +553,11 @@ public final class OpenZLStructuredProtoInputs {
         }
 
         private void ensure(int additional) {
-            int required = size + additional;
+            int required = Math.addExact(size, additional);
             if (required <= data.capacity()) {
                 return;
             }
-            int newCapacity = data.capacity();
-            while (newCapacity < required) {
-                newCapacity <<= 1;
-            }
+            int newCapacity = (int) Math.max(required, Math.min(Integer.MAX_VALUE, 2L * data.capacity()));
             ByteBuffer next = allocate(newCapacity);
             data.position(0).limit(size);
             next.put(data);

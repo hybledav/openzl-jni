@@ -17,6 +17,7 @@ namespace {
 CachedJNIRefs gJNIRefs;
 
 constexpr int MAX_GLOBAL_CACHE = 8;
+constexpr size_t MAX_RETAINED_OUTPUT_BYTES = 1024 * 1024;
 NativeState* globalCache[MAX_GLOBAL_CACHE];
 int globalCacheSize = 0;
 std::mutex globalCacheMutex;
@@ -49,33 +50,21 @@ CachedJNIRefs& JniRefs()
     return gJNIRefs;
 }
 
-uint8_t* NativeState::ScratchBuffer::ensure(size_t required)
+NativeState::ScratchBuffer::Checkout NativeState::ScratchBuffer::acquire(size_t required)
 {
+    Checkout checkout;
+    if (required > MAX_RETAINED_OUTPUT_BYTES) {
+        // Array-returning JNI calls copy the output before releasing their checkout.
+        checkout.temporary_.reset(new uint8_t[required]);
+        checkout.data_ = checkout.temporary_.get();
+        return checkout;
+    }
     if (capacity < required) {
-        data.reset(required == 0 ? nullptr : new uint8_t[required]);
+        data.reset(new uint8_t[required]);
         capacity = required;
     }
-    return data.get();
-}
-
-void NativeState::ScratchBuffer::reset()
-{
-    size = 0;
-}
-
-void NativeState::ScratchBuffer::setSize(size_t newSize)
-{
-    size = newSize;
-}
-
-uint8_t* NativeState::ScratchBuffer::ptr()
-{
-    return data.get();
-}
-
-const uint8_t* NativeState::ScratchBuffer::ptr() const
-{
-    return data.get();
+    checkout.data_ = data.get();
+    return checkout;
 }
 
 NativeState::NativeState(ZL_GraphID graph)
@@ -149,7 +138,6 @@ void NativeState::reset()
     ZL_DCtx_refDictLoader(dctx, dictionaryLoader
             ? ZL_FatBundleDictLoader_getDictLoader(dictionaryLoader->get()) : nullptr);
     configureGraph();
-    outputScratch.reset();
 }
 
 void NativeState::setDictionaryBundle(const std::string& bundle)

@@ -1,9 +1,10 @@
 #pragma once
 
-#include <limits>
-
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -33,11 +34,12 @@ struct StructuredProtoBuffers {
     StructuredProtoBuffer fieldTypes;
     StructuredProtoBuffer fieldLengths;
     std::vector<StructuredProtoField> valueStreams;
+    std::array<std::vector<uint32_t>, 3> temporaryControls;
 };
 
-// Builds OpenZL inputs from borrowed, native-endian field streams. Control
-// inputs borrow scratch storage valid until the next call on the same thread.
-std::vector<Input> makeStructuredProtoInputs(const StructuredProtoBuffers& buffers);
+// Builds OpenZL inputs from borrowed, native-endian field streams. The inputs
+// must be consumed while buffers is alive and before the next call on this thread.
+std::vector<Input> makeStructuredProtoInputs(StructuredProtoBuffers& buffers);
 
 // Owns the compression context for either a descriptor's default graph or a
 // previously serialized graph. Use a separate instance per calling thread.

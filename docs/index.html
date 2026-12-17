@@ -334,6 +334,8 @@ try (OpenZLBufferManager buffers = OpenZLBufferManager.builder()
             <code>OpenZLCompressor.maxCompressedSize(int)</code> returns the upper bound used by <code>acquireForCompression</code>.
             Use writable destination buffers and keep the input and output regions disjoint.
             Return the exact pooled buffer on the thread that borrowed it, then stop using it.
+            Closing the manager clears returned buffers on all workers. Buffers still held by callers
+            remain valid, and the manager ignores any later return of those buffers.
           </p>
         </section>
 

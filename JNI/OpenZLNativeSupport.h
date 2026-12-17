@@ -21,16 +21,23 @@ struct CachedJNIRefs {
 };
 
 struct NativeState {
-    struct ScratchBuffer {
+    class ScratchBuffer {
+    public:
+        class Checkout {
+        public:
+            uint8_t* data() const noexcept { return data_; }
+
+        private:
+            friend class ScratchBuffer;
+            uint8_t* data_ = nullptr;
+            std::unique_ptr<uint8_t[]> temporary_;
+        };
+
+        Checkout acquire(size_t required);
+
+    private:
         std::unique_ptr<uint8_t[]> data;
         size_t capacity = 0;
-        size_t size = 0;
-
-        uint8_t* ensure(size_t required);
-        void reset();
-        void setSize(size_t newSize);
-        uint8_t* ptr();
-        const uint8_t* ptr() const;
     };
 
     openzl::Compressor compressor;
