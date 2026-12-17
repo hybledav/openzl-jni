@@ -39,17 +39,22 @@ public class OpenZLCompressor implements AutoCloseable {
     }
 
     public OpenZLCompressor(OpenZLGraph graph) {
-        this.graph = Objects.requireNonNull(graph, "graph");
-        if (graph == OpenZLGraph.UNKNOWN) {
-            throw new IllegalArgumentException("UNKNOWN is only a frame inspection result");
-        }
+        this.graph = requireCompressionGraph(graph, "graph");
         OpenZLNative.load();
-        nativeHandle = nativeCreate(graph.id());
+        nativeHandle = nativeCreate(this.graph.id());
         if (nativeHandle == 0) {
             throw new IllegalStateException("Unable to initialise OpenZL native compressor");
         }
         nativeHandleCleaner = new NativeHandleCleaner(nativeHandle);
         cleanable = cleaner().register(this, nativeHandleCleaner);
+    }
+
+    private static OpenZLGraph requireCompressionGraph(OpenZLGraph graph, String name) {
+        Objects.requireNonNull(graph, name);
+        if (graph == OpenZLGraph.UNKNOWN) {
+            throw new IllegalArgumentException("UNKNOWN is only a frame inspection result");
+        }
+        return graph;
     }
 
     public OpenZLGraph graph() {
@@ -755,13 +760,18 @@ public class OpenZLCompressor implements AutoCloseable {
     private native void setTryGraphCacheBudgetNative(long bytes);
     private native long getTryGraphCacheBudgetNative();
 
-    /** Select the smallest encoding among these graphs for each input. */
+    /**
+     * Select the smallest encoding among these graphs for each input.
+     * @throws IllegalArgumentException if no candidate is supplied or a candidate is {@link OpenZLGraph#UNKNOWN}
+     */
     public void configureBruteForce(OpenZLGraph... candidates) {
         ensureOpen();
         Objects.requireNonNull(candidates, "candidates");
         if (candidates.length == 0) throw new IllegalArgumentException("At least one candidate graph is required");
         int[] ids = new int[candidates.length];
-        for (int i = 0; i < ids.length; i++) ids[i] = Objects.requireNonNull(candidates[i], "candidate").id();
+        for (int i = 0; i < ids.length; i++) {
+            ids[i] = requireCompressionGraph(candidates[i], "candidate").id();
+        }
         configureBruteForceNative(ids);
     }
 
