@@ -12,24 +12,18 @@ we look for during review.
 
 ## Development Workflow
 
-The native library builds with CMake. Package it with Maven and run the Java
-tests from the repository root.
+On Linux x86-64, build and stage the native library with the Maven profile.
+Run the command from the repository root.
 
 ```bash
-# build the native library
-cmake -S . -B cmake_build -DCMAKE_BUILD_TYPE=Release
-cmake --build cmake_build --target openzl_jni
-
-# refresh the bundled shared object and run the Maven build
-mkdir -p JNI/openzl-jni/src/main/resources/lib/linux_amd64
-cp cmake_build/cli/libopenzl_jni.so JNI/openzl-jni/src/main/resources/lib/linux_amd64/
-mvn -f JNI/pom.xml -pl openzl-jni -am clean verify
+mvn -f JNI/pom.xml -pl openzl-jni -am -Dnative.build=true -Dgpg.skip=true clean verify
 ```
 
-- Prefer incremental rebuilds (`cmake --build cmake_build --target openzl_jni`)
-  while iterating; copy the `.so` into the resources directory when you need to
-  exercise Java tests.
-- Java unit and integration tests run with `mvn -f JNI/pom.xml -pl openzl-jni -am test`.
+- The profile uses the incremental CMake build in `cmake_build` and refreshes
+  the staged library before running tests. When iterating on Java alone, run
+  `mvn -f JNI/pom.xml -pl openzl-jni -am test` with that library already staged.
+- The [CI build matrix](.github/workflows/ci.yml) shows the native build and
+  staging steps for macOS and Windows.
 - Add or update tests whenever behaviour changes; large features without test
   coverage are unlikely to be merged.
 

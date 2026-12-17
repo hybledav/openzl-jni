@@ -14,12 +14,12 @@ as a pass-through baseline.
 
 ## Run
 
-Run from the repository root with the native build prerequisites in the
+Run on Linux x86-64 from the repository root with the native build prerequisites in the
 [project README](../../README.md#build-from-source). To benchmark the published
 package’s code, start from its linked source revision.
 
 ```bash
-mvn -f JNI/pom.xml -pl openzl-bench -am -Dnative.build=true -DskipTests install
+mvn -f JNI/pom.xml -pl openzl-bench -am -Dnative.build=true -Dgpg.skip=true -DskipTests install
 mvn -f JNI/pom.xml -pl openzl-bench exec:java
 ```
 

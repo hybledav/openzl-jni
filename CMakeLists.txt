@@ -2,6 +2,15 @@ cmake_minimum_required(VERSION 3.20.2 FATAL_ERROR)
 cmake_policy(SET CMP0091 NEW)
 project(openzl_jni_native LANGUAGES C CXX)
 
+if(OPENZL_JNI_EXPECTED_CLASSIFIER)
+    if(NOT OPENZL_JNI_EXPECTED_CLASSIFIER STREQUAL "linux_amd64"
+            OR NOT CMAKE_SYSTEM_NAME STREQUAL "Linux"
+            OR NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$"
+            OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+        message(FATAL_ERROR "The local native build requires a Linux x86-64 target for linux_amd64")
+    endif()
+endif()
+
 if(WIN32)
   # Match the prebuilt protobuf package on GitHub Actions Windows.
   set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

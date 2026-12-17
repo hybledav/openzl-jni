@@ -366,6 +366,9 @@
                     <value>true</value>
                 </property>
             </activation>
+            <properties>
+                <platform.classifier>linux_amd64</platform.classifier>
+            </properties>
             <build>
                 <plugins>
                     <plugin>
@@ -384,6 +387,7 @@
                                     <executable>sh</executable>
                                     <arguments>
                                         <argument>scripts/build-native.sh</argument>
+                                        <argument>${platform.classifier}</argument>
                                     </arguments>
                                 </configuration>
                             </execution>
