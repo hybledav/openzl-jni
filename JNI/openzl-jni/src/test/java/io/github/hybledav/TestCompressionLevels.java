@@ -85,7 +85,7 @@ class TestCompressionLevels {
     }
 
     @Test
-    void higherCompressionLevelImprovesStructuredLogCompression() {
+    void higherCompressionLevelIsAtLeastAsCompactOnRepeatedLogFixture() {
         byte[] payload = generateLongDistanceDuplicatePayload(2 * 1024 * 1024, 3);
 
         try (OpenZLCompressor compressor = new OpenZLCompressor()) {

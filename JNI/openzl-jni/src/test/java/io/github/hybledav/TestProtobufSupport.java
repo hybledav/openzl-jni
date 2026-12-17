@@ -213,7 +213,7 @@ public class TestProtobufSupport {
     }
 
     @Test
-    public void trainedCompressorBeatsDefaultOnRepetitivePayload() {
+    public void trainedFrameIsNoLargerThanBaselineOnItsTrainingSample() {
         String repetitiveJson = "{" +
                 "\"optional_string\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"," +
                 "\"optional_int32\":123," +
@@ -241,13 +241,13 @@ public class TestProtobufSupport {
         byte[] baseline = convert(protoMessage,
                 OpenZLProtobuf.Protocol.PROTO,
                 OpenZLProtobuf.Protocol.ZL);
-        byte[] improved = convert(protoMessage,
+        byte[] trainedFrame = convert(protoMessage,
                 OpenZLProtobuf.Protocol.PROTO,
                 OpenZLProtobuf.Protocol.ZL,
                 trained[0]);
-        assertTrue(improved.length <= baseline.length,
-                () -> "trained compressor should not grow repetitive payload: "
-                        + improved.length + " vs " + baseline.length);
+        assertTrue(trainedFrame.length <= baseline.length,
+                () -> "trained frame should be at least as compact as the baseline for this training sample (trained="
+                        + trainedFrame.length + ", baseline=" + baseline.length + ")");
     }
 
     @Test
