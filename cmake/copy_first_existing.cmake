@@ -11,7 +11,10 @@ set(CANDIDATES
 
 foreach(CANDIDATE IN LISTS CANDIDATES)
     if(EXISTS "${CANDIDATE}")
-        file(COPY_FILE "${CANDIDATE}" "${OUTPUT_FILE}")
+        execute_process(
+            COMMAND "${CMAKE_COMMAND}" -E copy "${CANDIDATE}" "${OUTPUT_FILE}"
+            COMMAND_ERROR_IS_FATAL ANY
+        )
         return()
     endif()
 endforeach()

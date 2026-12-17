@@ -41,6 +41,10 @@ for your platform. Use the same version for both.
 | macOS Apple Silicon | `macos_arm64` |
 | Windows x86-64 | `windows_amd64` |
 
+The base JAR and classifier JAR share the same Java classes and automatic
+module name. For a manually assembled class path or module path, use just
+the matching classifier JAR and its dependencies.
+
 On Java 24 or newer, grant native access at launch with
 `--enable-native-access=ALL-UNNAMED` if you run the application on the class path.
 See [Java runtime and native access](docs/JAVA_25.md).
@@ -114,17 +118,17 @@ the same thread before writing the next message.
 ## Build from source
 
 The published package was built from [this source revision](https://github.com/hybledav/openzl-jni/tree/4af32f8d7bff3d8fd8f9c7b997a138344b4c0e08)
-with JDK 21. From a checkout of that revision, use these commands to build and
-package the native library on Linux x86-64. Set `JAVA_HOME` to your build JDK
-and use a fresh CMake build directory when switching JDKs.
+with JDK 21. To build the current checkout on Linux x86-64, install CMake
+3.20.2 or newer and set `JAVA_HOME` to your build JDK. Use a fresh CMake build
+directory when switching JDKs.
 
 ```bash
-cmake -S . -B cmake_build -DCMAKE_BUILD_TYPE=Release
-cmake --build cmake_build --target openzl_jni
-mkdir -p JNI/openzl-jni/src/main/resources/lib/linux_amd64
-cp cmake_build/cli/libopenzl_jni.so JNI/openzl-jni/src/main/resources/lib/linux_amd64/
-mvn -f JNI/pom.xml -pl openzl-jni -am clean package
+mvn -f JNI/pom.xml -pl openzl-jni -am -Dnative.build=true -Dgpg.skip=true clean package
 ```
+
+Use `JNI/openzl-jni/target/openzl-jni-<version>-linux_amd64.jar` from this
+build. Maven also emits macOS and Windows classifier JARs. Each needs its
+matching native library staged before packaging to be usable on that platform.
 
 See the [CI build matrix](.github/workflows/ci.yml) for macOS and Windows and
 the [contributing guide](CONTRIBUTING.md) for development and release procedures.
