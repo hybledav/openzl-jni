@@ -195,8 +195,8 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Overrides the minimum number of protobuf samples collected before training a compressor for
-     * the supplied descriptor. Values &lt;= 0 leave the default behaviour unchanged.
+     * Overrides the minimum number of samples for automatic training of this descriptor.
+     * See {@link #configureTraining(String, int)} for corpus limits.
      */
     public static void configureTraining(Descriptors.Descriptor descriptor, int minSamples) {
         Objects.requireNonNull(descriptor, "descriptor");
@@ -208,8 +208,12 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Overrides the minimum number of protobuf samples collected before training a compressor for
-     * the supplied message type. Values &lt;= 0 leave the default behaviour unchanged.
+     * Overrides the minimum number of samples for automatic training of this message type.
+     * The default is four. Eligible samples must be at least 1 KiB and at most
+     * 24 MiB divided by the configured minimum. Other messages can still be converted.
+     * Nonpositive values leave the current setting unchanged.
+     *
+     * @throws IllegalArgumentException if the minimum exceeds the 24-sample queue
      */
     public static void configureTraining(String messageType, int minSamples) {
         Objects.requireNonNull(messageType, "messageType");
