@@ -1,5 +1,6 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLArrayElements.h"
+#include "OpenZLLegacyJni.h"
 #include "OpenZLNativeSupport.h"
 #include "openzl/zl_compress.h"
 #include "openzl/zl_decompress.h"

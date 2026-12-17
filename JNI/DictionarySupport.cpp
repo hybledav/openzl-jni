@@ -1,4 +1,4 @@
-#include "OpenZLCompressor.h"
+#include "generated/io_github_hybledav_DictionarySupport.h"
 #include "OpenZLNativeSupport.h"
 #include "openzl/zl_unique_id.h"
 
