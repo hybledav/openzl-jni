@@ -86,7 +86,7 @@ class TestProtobufDictionaryCandidates {
         assertEquals(7,view.position());assertEquals(7+samples[0].length,view.limit());
         assertArrayEquals(samples[0],OpenZLProtobuf.convertWithCandidate(frame,OpenZLProtobuf.Protocol.ZL,
                 OpenZLProtobuf.Protocol.PROTO,candidate,descriptor));
-        assertThrows(IndexOutOfBoundsException.class,()->OpenZLProtobuf.convertWithCandidate(view,Integer.MAX_VALUE,
+        assertThrows(IndexOutOfBoundsException.class,()->OpenZLProtobuf.convertWithCandidate(view,view.remaining()+1,
                 OpenZLProtobuf.Protocol.PROTO,OpenZLProtobuf.Protocol.ZL,candidate,descriptor));
     }
 

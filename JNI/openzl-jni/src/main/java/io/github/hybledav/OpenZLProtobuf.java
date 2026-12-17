@@ -249,8 +249,8 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Converts a direct {@link ByteBuffer}-backed protobuf payload without copying into a
-     * temporary Java array. The buffer must remain valid until the conversion completes.
+     * Converts {@code length} bytes from a direct buffer's current position. Only
+     * {@link Protocol#PROTO} input is supported. The source position and limit stay unchanged.
      */
     public static byte[] convert(ByteBuffer payload,
             int length,
@@ -261,7 +261,10 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Converts a direct {@link ByteBuffer}-backed payload with an optional compressor.
+     * Converts {@code length} bytes from a direct buffer's current position using an optional
+     * compressor. The length must fit within the remaining bytes. Only {@link Protocol#PROTO}
+     * input is supported. Read-only input is accepted and its position and limit stay unchanged.
+     * The conversion uses the buffer directly without copying it to a Java array.
      */
     public static byte[] convert(ByteBuffer payload,
             int length,
@@ -276,11 +279,9 @@ public final class OpenZLProtobuf {
         if (!payload.isDirect()) {
             throw new IllegalArgumentException("payload must be a direct ByteBuffer");
         }
-        if (length < 0 || length > payload.capacity()) {
-            throw new IllegalArgumentException("length out of bounds: " + length);
-        }
+        ByteBuffer input = positionedInput(payload, length);
         registerSchema(descriptor.getFile());
-        return convertDirectNative(payload,
+        return convertDirectNative(input,
                 length,
                 inputProtocol.id(),
                 outputProtocol.id(),
@@ -289,9 +290,10 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Converts a direct {@link ByteBuffer}-backed payload into a caller-provided direct output
-     * buffer. Returns the number of bytes written, or a negative encoded required-capacity marker
-     * when the output buffer is too small.
+     * Converts {@code length} bytes from a direct buffer's current position into a direct output
+     * buffer. Only {@link Protocol#PROTO} input is supported. The source position stays
+     * unchanged. Returns the number of bytes written, or a negative encoded required-capacity
+     * marker when the output buffer is too small.
      */
     public static int convertInto(ByteBuffer payload,
             int length,
@@ -303,8 +305,12 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Converts a direct {@link ByteBuffer}-backed payload into a caller-provided direct output
-     * buffer while optionally using a trained compressor.
+     * Converts {@code length} bytes from a direct buffer's current position using an optional
+     * compressor. The length must fit within the remaining bytes. Only {@link Protocol#PROTO}
+     * input is supported. Read-only input is accepted and its position stays unchanged.
+     * On success the output position stays unchanged and the output limit marks the end of the
+     * result. If the output is too small, returns a negative required-capacity marker and leaves
+     * the output position and limit unchanged.
      */
     public static int convertInto(ByteBuffer payload,
             int length,
@@ -325,12 +331,10 @@ public final class OpenZLProtobuf {
             throw new IllegalArgumentException("output must be a direct ByteBuffer");
         }
         if (output.isReadOnly()) throw new java.nio.ReadOnlyBufferException();
-        if (length < 0 || length > payload.capacity()) {
-            throw new IllegalArgumentException("length out of bounds: " + length);
-        }
+        ByteBuffer input = positionedInput(payload, length);
         registerSchema(descriptor.getFile());
         int outputPosition = output.position();
-        int written = convertDirectIntoNative(payload,
+        int written = convertDirectIntoNative(input,
                 length,
                 inputProtocol.id(),
                 outputProtocol.id(),
@@ -344,6 +348,14 @@ public final class OpenZLProtobuf {
             output.position(outputPosition);
         }
         return written;
+    }
+
+    private static ByteBuffer positionedInput(ByteBuffer payload, int length) {
+        if (length < 0 || length > payload.remaining()) {
+            throw new IllegalArgumentException("length out of bounds: " + length);
+        }
+        // JNI reads from the view's base address. Slicing rebases it without copying.
+        return payload.position() == 0 ? payload : payload.slice();
     }
 
     /**

@@ -2,6 +2,7 @@ package io.github.hybledav;
 
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 
@@ -93,6 +94,14 @@ public class TestProtobufSupport {
         return OpenZLProtobuf.train(samples, protocol, options, MESSAGE_TYPE);
     }
 
+    private static ByteBuffer positionedReadOnlyInput(byte[] proto) {
+        ByteBuffer input = ByteBuffer.allocateDirect(proto.length + 12);
+        input.putInt(0).put(proto);
+        int limit = input.position();
+        input.put((byte) 8).put((byte) 42); // A valid optional_int32 field after the requested message.
+        return input.limit(limit).position(Integer.BYTES).asReadOnlyBuffer();
+    }
+
     @Test
     public void convertRoundTripJsonZlProto() {
         String canonical = canonicalJson(sampleJson(0));
@@ -111,6 +120,44 @@ public class TestProtobufSupport {
                 OpenZLProtobuf.Protocol.PROTO,
                 OpenZLProtobuf.Protocol.JSON), StandardCharsets.UTF_8);
         assertEquals(canonical, fromProto);
+    }
+
+    @Test
+    void directConversionsReadFromTheCurrentPositionAndRespectTheLimit() {
+        var descriptor = SchemaFixtures.descriptor();
+        var protoProtocol = OpenZLProtobuf.Protocol.PROTO;
+        byte[] proto = toProtoBytes(sampleJson(0));
+        ByteBuffer input = positionedReadOnlyInput(proto);
+        int inputPosition = input.position();
+        int inputLimit = input.limit();
+
+        assertArrayEquals(proto, OpenZLProtobuf.convert(input, proto.length, protoProtocol,
+                protoProtocol, descriptor));
+        ByteBuffer longerView = input.duplicate().limit(inputLimit + 2);
+        assertArrayEquals(proto, OpenZLProtobuf.convert(longerView, proto.length, protoProtocol,
+                protoProtocol, descriptor));
+        assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.convert(input, proto.length + 2,
+                protoProtocol, protoProtocol, descriptor));
+
+        int outputPosition = 3;
+        ByteBuffer output = ByteBuffer.allocateDirect(proto.length + 16).position(outputPosition);
+        assertEquals(proto.length, OpenZLProtobuf.convertInto(input, proto.length, protoProtocol,
+                protoProtocol, output, descriptor));
+        assertEquals(outputPosition, output.position());
+        assertEquals(outputPosition + proto.length, output.limit());
+        byte[] actual = new byte[proto.length];
+        output.duplicate().get(actual);
+        assertArrayEquals(proto, actual);
+
+        output.limit(outputPosition + 1);
+        assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.convertInto(input, proto.length + 2,
+                protoProtocol, protoProtocol, output, descriptor));
+        assertEquals(-proto.length - 1, OpenZLProtobuf.convertInto(input, proto.length, protoProtocol,
+                protoProtocol, output, descriptor));
+        assertEquals(outputPosition, output.position());
+        assertEquals(outputPosition + 1, output.limit());
+        assertEquals(inputPosition, input.position());
+        assertEquals(inputLimit, input.limit());
     }
 
     @Test
@@ -142,6 +189,27 @@ public class TestProtobufSupport {
         assertTrue(improved.length <= baseline.length,
                 () -> "trained output should not be larger than baseline: "
                         + improved.length + " vs " + baseline.length);
+
+        var descriptor = SchemaFixtures.descriptor();
+        var proto = OpenZLProtobuf.Protocol.PROTO;
+        var zl = OpenZLProtobuf.Protocol.ZL;
+        ByteBuffer input = positionedReadOnlyInput(protoSamples[0]);
+        int inputPosition = input.position();
+        int inputLimit = input.limit();
+        byte[] direct = OpenZLProtobuf.convert(input, input.remaining(), proto, zl, trained[0], descriptor);
+        assertArrayEquals(protoSamples[0], convert(direct, zl, proto));
+
+        int outputPosition = 3;
+        ByteBuffer output = ByteBuffer.allocateDirect(direct.length + 16).position(outputPosition);
+        int written = OpenZLProtobuf.convertInto(input, input.remaining(), proto, zl, trained[0], descriptor, output);
+        assertTrue(written > 0);
+        assertEquals(outputPosition, output.position());
+        assertEquals(outputPosition + written, output.limit());
+        byte[] frame = new byte[written];
+        output.get(frame);
+        assertArrayEquals(protoSamples[0], convert(frame, zl, proto));
+        assertEquals(inputPosition, input.position());
+        assertEquals(inputLimit, input.limit());
     }
 
     @Test
