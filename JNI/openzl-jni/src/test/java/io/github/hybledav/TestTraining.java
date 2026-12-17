@@ -9,6 +9,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 
 public class TestTraining {
 
@@ -82,6 +83,25 @@ public class TestTraining {
         assertTrue(trained.length > 0);
         Files.delete(description);
         assertTrainedRoundTrip(new TrainedCompressor("sddl", trained[0], new byte[0]), inputs[0]);
+    }
+
+    @Test
+    void sddlDescriptionPathCanStartWithAHyphen() throws Exception {
+        Path description = Files.createTempFile(Path.of("."), "-openzl-sddl-", ".sddl");
+        try {
+            Files.writeString(description, ": UInt32LE[64];\n");
+            String relativeDescription = description.getFileName().toString();
+            byte[][] inputs = numericSamples();
+            try (var compressor = new OpenZLCompressor()) {
+                compressor.configureProfile(OpenZLProfile.SDDL, Map.of("descriptionPath", relativeDescription));
+                assertArrayEquals(inputs[0], compressor.decompress(compressor.compress(inputs[0])));
+            }
+            byte[][] trained = OpenZLCompressor.train("sddl", inputs, relativeDescription, new TrainOptions());
+            assertTrue(trained.length > 0);
+            assertTrainedRoundTrip(new TrainedCompressor("sddl", trained[0], new byte[0]), inputs[0]);
+        } finally {
+            Files.delete(description);
+        }
     }
 
     @Test

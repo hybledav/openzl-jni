@@ -78,8 +78,7 @@ openzl::cli::ProfileArgs makeProfileArgs(const std::string& profile, const std::
         if (argument->empty()) {
             throw std::invalid_argument("Profile " + profile + " requires a nonempty " + name);
         }
-        argvStorage.push_back("--profile-arg");
-        argvStorage.push_back(*argument);
+        argvStorage.push_back("--profile-arg=" + *argument);
     }
 
     std::vector<char*> argv;
