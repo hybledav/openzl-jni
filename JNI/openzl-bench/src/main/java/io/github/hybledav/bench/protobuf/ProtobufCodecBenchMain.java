@@ -1,5 +1,6 @@
 package io.github.hybledav.bench.protobuf;
 
+import com.google.protobuf.Descriptors;
 import io.github.hybledav.OpenZLProtobuf;
 import io.github.hybledav.TrainOptions;
 import io.github.hybledav.utils.sao.SaoDataLoader;
@@ -22,6 +23,7 @@ public final class ProtobufCodecBenchMain {
         int warmup = Integer.getInteger("bench.warmup.iterations", 1000);
         int measure = Integer.getInteger("bench.measure.iterations", 10000);
         int threads = Integer.getInteger("bench.threads", Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
+        BenchmarkRunner runner = new BenchmarkRunner(warmup, measure, threads);
         int openzlCandidateCount = Integer.getInteger("bench.openzl.candidates", 5);
         double weightEncode = Double.parseDouble(System.getProperty("bench.rank.weight.encode", "0.45"));
         double weightDecode = Double.parseDouble(System.getProperty("bench.rank.weight.decode", "0.25"));
@@ -32,22 +34,21 @@ public final class ProtobufCodecBenchMain {
 
         byte[] sao = SaoDataLoader.loadRaw(saoPath);
         List<byte[]> payloads;
-        String messageType;
+        Descriptors.Descriptor schema;
         switch (payloadMode) {
             case "dynamic":
                 payloads = DynamicBenchPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
                 OpenZLProtobuf.registerSchema(BenchSchema.descriptorBytes());
-                messageType = BenchSchema.messageType();
+                schema = BenchSchema.descriptor();
                 break;
             case "sao":
             default:
-                // Columnar: groups all RA values, all DEC values, etc. together
-                // This artificially improves compressibility (~2.34x)
                 payloads = SaoPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
                 OpenZLProtobuf.registerSchema(SaoPayloadGenerator.descriptorBytes());
-                messageType = SaoPayloadGenerator.messageType();
+                schema = SaoPayloadGenerator.descriptor();
                 break;
         }
+        String messageType = schema.getFullName();
 
         TrainOptions opts = new TrainOptions();
         // Increased default from 30s to 120s to allow better model convergence
@@ -70,24 +71,24 @@ public final class ProtobufCodecBenchMain {
         long trainNs = System.nanoTime() - trainStart;
 
         System.out.printf(Locale.ROOT,
-                "mode=%s, SAO=%d B, payloads=%d, avgPayload=%d B, warmup=%d, measure=%d, threads=%d%n",
+                "mode=%s, SAO=%d B, payloads=%d, avgPayload=%d B, warmup=%d, measure=%d, requested_threads=%d, workers=%d%n",
                 payloadMode,
                 sao.length,
                 payloads.size(),
                 averageSize(payloads),
                 warmup,
                 measure,
-                threads);
+                threads,
+                runner.workers());
         System.out.printf(Locale.ROOT,
                 "OpenZL training: %.2f ms, candidates=%d%n  %s%n",
                 trainNs / 1_000_000.0,
                 trainedCandidates.size(),
                 OpenZLTrainer.summarizeWithMetrics(trainedCandidates, trainingSamples, messageType));
 
-        BenchmarkRunner runner = new BenchmarkRunner(warmup, measure, threads);
         List<BenchResult> results = new ArrayList<>();
         for (Codec codec : codecs) {
-            results.add(runner.run(codec, payloads));
+            results.add(runner.run(codec, payloads, schema));
         }
 
         results.sort(Comparator.comparing(r -> r.codec));

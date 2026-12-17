@@ -72,6 +72,10 @@ public final class SaoPayloadGenerator {
         return PACKAGE + ".SaoBatch";
     }
 
+    public static Descriptors.Descriptor descriptor() {
+        return BATCH_DESCRIPTOR;
+    }
+
     public static byte[] descriptorBytes() {
         return DESCRIPTOR_BYTES.clone();
     }
