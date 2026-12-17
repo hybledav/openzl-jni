@@ -118,7 +118,19 @@ public class OpenZLCompressor implements AutoCloseable {
     private native long nativeCreate(int graphId);
     public native void setParameter(int param, int value);
     public native int getParameter(int param);
+
+    /**
+     * Returns the same binary configuration as {@link #serializeCompressor()} in standard
+     * padded Base64, or an empty string after close. Decode it with
+     * {@link java.util.Base64#getDecoder()}.
+     *
+     * @deprecated Use {@link #serializeCompressor()} for storage or {@link #serializeToJson()}
+     *         for inspection.
+     */
+    @Deprecated
     public native String serialize();
+
+    /** Returns the current compressor configuration as JSON for inspection. */
     public native String serializeToJson();
     public static long maxCompressedSize(int inputSize) {
         if (inputSize < 0) {
@@ -744,7 +756,10 @@ public class OpenZLCompressor implements AutoCloseable {
 
     private native void configureBruteForceNative(int[] candidateIds);
 
-    /** Binary serialization suitable for saving and reloading a graph. Save dictionary bundles separately. */
+    /**
+     * Returns the binary graph configuration for storage. Keep the profile name and any
+     * dictionary bundle needed to reload it with {@link #configureTrained(TrainedCompressor)}.
+     */
     public byte[] serializeCompressor() {
         ensureOpen();
         return serializeCompressorNative();
