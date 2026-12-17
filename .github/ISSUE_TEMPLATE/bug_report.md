@@ -11,28 +11,21 @@ assignees: ''
 A clear and concise description of what the bug is.
 
 **To Reproduce**
-Steps to reproduce the behavior:
-1. Go to '...'
-2. Click on '....'
-3. Scroll down to '....'
-4. See error
+Include a minimal Java example or the Maven command that reproduces the problem.
+Describe the input and include any relevant exception or native error message.
 
 **Expected behavior**
 A clear and concise description of what you expected to happen.
 
-**Screenshots**
-If applicable, add screenshots to help explain your problem.
+**Environment**
+ - OS and CPU architecture
+ - JDK vendor and version (`java -version`)
+ - OpenZL JNI version and native classifier
 
-**Desktop (please complete the following information):**
- - OS: [e.g. iOS]
- - Browser [e.g. chrome, safari]
- - Version [e.g. 22]
-
-**Smartphone (please complete the following information):**
- - Device: [e.g. iPhone6]
- - OS: [e.g. iOS8.1]
- - Browser [e.g. stock browser, safari]
- - Version [e.g. 22]
+**Compression details, if applicable**
+ - Compressor profile or graph and whether it was trained
+ - Frame format version, including any explicitly requested target
+ - OpenZL JNI versions and classifiers on the encoding and decoding sides
 
 **Additional context**
 Add any other context about the problem here.
