@@ -84,6 +84,8 @@ struct StructuredProtoTrainingOptions {
     int threads = 0;
     int numSamples = 0;
     bool pareto = false;
+    int maxNumCandidates = 0;
+    int formatVersion = 0;
 };
 
 // Reads each serialized field-stream sample in order. Returns serialized graphs.

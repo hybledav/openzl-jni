@@ -32,6 +32,7 @@
 #include "protobuf/StructuredProto.h"
 #include "protobuf/GenericWireDecode.h"
 #include "tools/training/train.h"
+#include "tools/training/train_exceptions.h"
 #include "tools/training/train_params.h"
 #include "openzl/codecs/zl_zstd.h"
 #include "openzl/codecs/zl_clustering.h"
@@ -1673,14 +1674,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 }
 
-extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredNative(
+static jobjectArray trainStructured(
         JNIEnv* env,
-        jclass,
         jobjectArray samples,
-        jint maxTimeSecs,
-        jint threads,
-        jint numSamples,
-        jboolean pareto,
+        const openzl::protobuf::StructuredProtoTrainingOptions& options,
         jstring messageType)
 {
     if (samples == nullptr) {
@@ -1704,6 +1701,13 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
     }
 
     try {
+        if (options.formatVersion != 0
+            && (options.formatVersion < ZL_MIN_FORMAT_VERSION || options.formatVersion > ZL_MAX_FORMAT_VERSION)) {
+            throwIllegalArgument(env, "Unsupported structured protobuf frame format: "
+                    + std::to_string(options.formatVersion));
+            return nullptr;
+        }
+
         auto readSample = [env, samples](size_t idx) {
             auto sample = static_cast<jbyteArray>(
                     env->GetObjectArrayElement(samples, static_cast<jsize>(idx)));
@@ -1724,7 +1728,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
                 *DescriptorRegistry::instance().descriptor(typeName),
                 static_cast<size_t>(count),
                 readSample,
-                {maxTimeSecs, threads, numSamples, pareto != JNI_FALSE});
+                options);
 
         jclass byteArrClass = env->FindClass("[B");
         if (!byteArrClass) {
@@ -1751,12 +1755,46 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
             env->DeleteLocalRef(elem);
         }
         return out;
+    } catch (const openzl::training::FormatVersionUnsupportedError& ex) {
+        if (!env->ExceptionCheck()) {
+            throwIllegalArgument(env, ex.what());
+        }
+        return nullptr;
     } catch (const std::exception& ex) {
         if (!env->ExceptionCheck()) {
             throwIllegalState(env, ex.what());
         }
         return nullptr;
     }
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredNative(
+        JNIEnv* env,
+        jclass,
+        jobjectArray samples,
+        jint maxTimeSecs,
+        jint threads,
+        jint numSamples,
+        jboolean pareto,
+        jstring messageType)
+{
+    return trainStructured(env, samples, {maxTimeSecs, threads, numSamples, pareto != JNI_FALSE}, messageType);
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredWithOptionsNative(
+        JNIEnv* env,
+        jclass,
+        jobjectArray samples,
+        jint maxTimeSecs,
+        jint threads,
+        jint numSamples,
+        jboolean pareto,
+        jint maxNumCandidates,
+        jint formatVersion,
+        jstring messageType)
+{
+    return trainStructured(env, samples,
+            {maxTimeSecs, threads, numSamples, pareto != JNI_FALSE, maxNumCandidates, formatVersion}, messageType);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredSampleNative(
