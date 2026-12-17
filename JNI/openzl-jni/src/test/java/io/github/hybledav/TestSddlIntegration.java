@@ -181,7 +181,6 @@ class TestSddlIntegration {
             byte[] first = compressor.serializeCompressor();
             assertNotNull(first);
             compressor.reset();
-            compressor.configureSddl(compiled);
             assertArrayEquals(first, compressor.serializeCompressor());
         }
     }
