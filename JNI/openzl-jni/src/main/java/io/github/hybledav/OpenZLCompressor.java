@@ -2,6 +2,7 @@ package io.github.hybledav;
 
 import java.lang.ref.Cleaner;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -29,6 +30,7 @@ public class OpenZLCompressor implements AutoCloseable {
     private static final int META_ELEMENT_COUNT = 4;
     private static final int META_FORMAT_VERSION = 5;
     private static final int META_LENGTH = 6;
+    private static final int OUTPUT_META_LENGTH = 3;
     private static final int CPARAM_COMPRESSION_LEVEL = 2;
     private static final int CPARAM_FORMAT_VERSION = 4;
 
@@ -38,6 +40,9 @@ public class OpenZLCompressor implements AutoCloseable {
 
     public OpenZLCompressor(OpenZLGraph graph) {
         this.graph = Objects.requireNonNull(graph, "graph");
+        if (graph == OpenZLGraph.UNKNOWN) {
+            throw new IllegalArgumentException("UNKNOWN is only a frame inspection result");
+        }
         OpenZLNative.load();
         nativeHandle = nativeCreate(graph.id());
         if (nativeHandle == 0) {
@@ -515,21 +520,27 @@ public class OpenZLCompressor implements AutoCloseable {
     }
 
     private OpenZLCompressionInfo toCompressionInfo(long[] meta) {
-        if (meta == null || meta.length < META_LENGTH) {
+        if (meta == null || meta.length <= META_LENGTH || (meta.length - META_LENGTH) % OUTPUT_META_LENGTH != 0) {
             throw new IllegalStateException("Unable to inspect compressed frame");
+        }
+        var outputs = new ArrayList<OpenZLCompressionInfo.OutputInfo>((meta.length - META_LENGTH) / OUTPUT_META_LENGTH);
+        for (int i = META_LENGTH; i < meta.length; i += OUTPUT_META_LENGTH) {
+            outputs.add(new OpenZLCompressionInfo.OutputInfo(
+                    OpenZLCompressionInfo.DataFlavor.fromNative((int) meta[i]), meta[i + 1], meta[i + 2]));
         }
         OpenZLCompressionInfo.DataFlavor flavor =
                 OpenZLCompressionInfo.DataFlavor.fromNative((int) meta[META_OUTPUT_TYPE]);
-        OpenZLGraph inferredGraph = OpenZLGraph.fromNativeId((int) meta[META_GRAPH_ID]);
+        OpenZLGraph graph = OpenZLGraph.fromNativeId((int) meta[META_GRAPH_ID]);
         long elementCount = meta[META_ELEMENT_COUNT];
         int formatVersion = (int) meta[META_FORMAT_VERSION];
         return new OpenZLCompressionInfo(
                 meta[META_ORIGINAL_SIZE],
                 meta[META_COMPRESSED_SIZE],
-                inferredGraph,
+                graph,
                 flavor,
                 elementCount,
-                formatVersion);
+                formatVersion,
+                outputs);
     }
 
     private native byte[] compressIntsNative(int[] data);

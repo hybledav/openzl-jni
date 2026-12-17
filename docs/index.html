@@ -356,7 +356,7 @@ try (OpenZLCompressor compressor = new OpenZLCompressor(OpenZLGraph.NUMERIC)) {
     }
 
     OpenZLCompressionInfo info = compressor.inspect(compressed);
-    System.out.println("graph=" + info.graph() + ", flavor=" + info.flavor());
+    System.out.println("decoded bytes=" + info.originalSize() + ", flavor=" + info.flavor());
 }</code></pre>
           <p>
             Array helpers exist for <code>long</code>, <code>float</code>, and <code>double</code>. Empty arrays return <code>byte[0]</code>.
@@ -451,9 +451,14 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             info.flavor());
 }</code></pre>
           <p>
-            <code>OpenZLCompressionInfo</code> also exposes <code>compressionRatio()</code>, the inferred <code>OpenZLGraph</code>, and
-            optional element counts for structured frames. Use <code>serializeToJson()</code>
-            to inspect the configured graph. Use
+            <code>originalSize()</code> sums the decoded payload bytes of every output. The
+            <code>compressionRatio()</code> divides the compressed size by that total.
+            <code>outputs()</code> lists each stream's type, decoded size and element count when available.
+            <code>flavor()</code> returns <code>MIXED</code> when outputs have different types.
+            OpenZL frames do not identify their encoder graph, so <code>graph()</code> reports <code>UNKNOWN</code>.
+          </p>
+          <p>
+            Use <code>serializeToJson()</code> to inspect the configured graph. Use
             <a href="#saved-graphs"><code>serializeCompressor()</code></a> for binary
             graph persistence and keep the profile name and any dictionary bundle needed to reload it.
             The deprecated <code>serialize()</code> returns the graph bytes as Base64.
