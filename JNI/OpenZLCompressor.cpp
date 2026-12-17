@@ -392,8 +392,13 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_se
     if (!ensureState(state, "serialize")) {
         return env->NewStringUTF("");
     }
-    const auto encoded = absl::Base64Escape(state->compressor.serialize());
-    checkedJavaArraySize(encoded.size());
+    const auto bytes = state->compressor.serialize();
+    // Padded Base64 uses four characters for each group of up to three bytes.
+    constexpr size_t maxBase64InputSize = (static_cast<size_t>(std::numeric_limits<jsize>::max()) / 4) * 3;
+    if (bytes.size() > maxBase64InputSize) {
+        throw std::length_error("Base64 graph exceeds Java string limit");
+    }
+    const auto encoded = absl::Base64Escape(bytes);
     return env->NewStringUTF(encoded.c_str());
 } catch (...) {
     translateOpenZLException(env, "serialize");
