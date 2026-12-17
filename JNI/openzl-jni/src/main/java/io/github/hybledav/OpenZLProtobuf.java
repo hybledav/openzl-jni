@@ -22,6 +22,7 @@ public final class OpenZLProtobuf {
 
     private static final Set<Descriptors.FileDescriptor> REGISTERED_DESCRIPTORS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
+    private static final byte[] NO_DICTIONARY = new byte[0];
 
     /** Bounds serialized protobuf, decoded streams, and reflection reconstruction of a legacy frame. */
     public static byte[] decompress(byte[] frame, Descriptors.Descriptor descriptor, int maxWireBytes,
@@ -86,6 +87,16 @@ public final class OpenZLProtobuf {
         Objects.requireNonNull(descriptor, "descriptor");
         registerSchema(descriptor.getFile());
         return convertWithDictionary(frame, outputProtocol, bundle, descriptor.getFullName());
+    }
+
+    /**
+     * Converts using the built-in generic Protobuf graph. This conversion neither
+     * collects automatic training samples nor uses automatically trained graphs.
+     * Register the schema before calling with a message type name.
+     */
+    public static byte[] convertUntrained(byte[] payload, Protocol inputProtocol,
+            Protocol outputProtocol, String messageType) {
+        return convertWithBundle(payload, inputProtocol, outputProtocol, null, NO_DICTIONARY, messageType);
     }
 
     /** Resolves a frame's dictionary by ID before entering native conversion. */

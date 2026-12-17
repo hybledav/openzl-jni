@@ -21,21 +21,19 @@ final class OpenZLUntrainedCodec implements Codec {
 
     @Override
     public byte[] encode(byte[] proto) {
-        return OpenZLProtobuf.convert(
+        return OpenZLProtobuf.convertUntrained(
                 proto,
                 OpenZLProtobuf.Protocol.PROTO,
                 OpenZLProtobuf.Protocol.ZL,
-                null,
                 messageType);
     }
 
     @Override
     public byte[] decode(byte[] encoded) {
-        return OpenZLProtobuf.convert(
+        return OpenZLProtobuf.convertUntrained(
                 encoded,
                 OpenZLProtobuf.Protocol.ZL,
                 OpenZLProtobuf.Protocol.PROTO,
-                null,
                 messageType);
     }
 }
