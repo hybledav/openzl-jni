@@ -524,6 +524,50 @@ void addDescriptor(SimpleDescriptorDatabase& database, const FileDescriptorProto
     }
 }
 
+void checkGeneratedSymbols(const google::protobuf::FileDescriptor& file)
+{
+    const auto& generated = *google::protobuf::DescriptorPool::generated_pool();
+    const auto check = [&file, &generated](absl::string_view name, bool isPackage = false) {
+        const auto* owner = generated.FindFileContainingSymbol(name);
+        if (owner == nullptr || owner->name() == file.name()) {
+            return;
+        }
+        const auto ownerPackage = owner->package();
+        if (isPackage && (ownerPackage == name || (ownerPackage.size() > name.size()
+                && ownerPackage.substr(0, name.size()) == name && ownerPackage[name.size()] == '.'))) {
+            return;
+        }
+        throw std::invalid_argument("Conflicting protobuf symbol " + std::string(name) + " in file "
+                + std::string(file.name()) + "; already defined in " + std::string(owner->name()));
+    };
+
+    // Sharing a generated package is valid. Introducing a package under a
+    // generated type, or a declaration with the same name as a generated symbol, is not.
+    for (auto scope = file.package(); !scope.empty();) {
+        check(scope, true);
+        const auto separator = scope.rfind('.');
+        scope = scope.substr(0, separator == absl::string_view::npos ? 0 : separator);
+    }
+    // Nested symbols belong to their top-level declaration. Top-level enum
+    // values occupy the enclosing package scope alongside the enum itself.
+    for (int i = 0; i < file.message_type_count(); ++i) {
+        check(file.message_type(i)->full_name());
+    }
+    for (int i = 0; i < file.enum_type_count(); ++i) {
+        const auto* type = file.enum_type(i);
+        check(type->full_name());
+        for (int j = 0; j < type->value_count(); ++j) {
+            check(type->value(j)->full_name());
+        }
+    }
+    for (int i = 0; i < file.service_count(); ++i) {
+        check(file.service(i)->full_name());
+    }
+    for (int i = 0; i < file.extension_count(); ++i) {
+        check(file.extension(i)->full_name());
+    }
+}
+
 class DescriptorRegistry {
 public:
     static DescriptorRegistry& instance()
@@ -626,7 +670,7 @@ private:
             requireFile(draftPool, name);
         }
         for (const auto* file : additions) {
-            requireFile(draftPool, file->name());
+            checkGeneratedSymbols(requireFile(draftPool, file->name()));
         }
         file_db_.publish(std::move(draft));
     }

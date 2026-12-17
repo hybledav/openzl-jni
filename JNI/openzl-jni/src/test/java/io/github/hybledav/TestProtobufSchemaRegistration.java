@@ -48,6 +48,24 @@ class TestProtobufSchemaRegistration {
     }
 
     @Test
+    void rejectsAnotherFileClaimingAGeneratedType() {
+        var generated = DescriptorProtos.getDescriptor();
+        var addition = eventFile("registration_generated_package.proto", generated.getPackage(), Type.TYPE_INT32)
+                .toBuilder();
+        addition.getMessageTypeBuilder(0).setName("FileDescriptorProto");
+
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> OpenZLProtobuf.registerSchema(bundle(addition.build())));
+        assertTrue(failure.getMessage().contains("google.protobuf.FileDescriptorProto"), failure::getMessage);
+        assertTrue(failure.getMessage().contains(generated.getName()), failure::getMessage);
+        assertTrue(failure.getMessage().contains(addition.getName()), failure::getMessage);
+
+        addition.getMessageTypeBuilder(0).setName("OpenZLSchemaRegistrationExample");
+        OpenZLProtobuf.registerSchema(bundle(addition.build()));
+        OpenZLProtobuf.registerSchema(generated);
+    }
+
+    @Test
     void acceptsReorderedDependenciesAndChecksTheirDefinitions() {
         var first = eventFile("registration_first.proto", "registration_first", Type.TYPE_INT32);
         var second = eventFile("registration_second.proto", "registration_second", Type.TYPE_INT32);
