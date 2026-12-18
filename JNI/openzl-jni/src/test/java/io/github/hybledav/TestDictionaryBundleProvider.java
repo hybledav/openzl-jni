@@ -77,6 +77,21 @@ class TestDictionaryBundleProvider {
     }
 
     @Test
+    void failedTrainedConfigurationInvalidatesCachedBundleId() {
+        AtomicInteger calls = new AtomicInteger();
+        try (OpenZLCompressor reader = new OpenZLCompressor()) {
+            reader.setDictionaryBundleProvider(id -> { calls.incrementAndGet(); return first.dictionaryBundle(); });
+            assertArrayEquals(input, reader.decompress(frame));
+            assertEquals(1, calls.get());
+            TrainedCompressor invalid = new TrainedCompressor("unknown-test-profile",
+                    second.serializedCompressor(), second.dictionaryBundle());
+            assertThrows(IllegalArgumentException.class, () -> reader.configureTrained(invalid));
+            assertArrayEquals(input, reader.decompress(frame));
+            assertEquals(2, calls.get());
+        }
+    }
+
+    @Test
     void typedReaderResolvesDictionaryBeforeArrayAndBufferDecoding() {
         AtomicInteger calls = new AtomicInteger();
         try (OpenZLCompressor reader = new OpenZLCompressor()) {

@@ -32,7 +32,8 @@ mvn -f JNI/pom.xml -pl openzl-jni -am -Dnative.build=true -Dgpg.skip=true clean 
 When a Java native declaration changes, regenerate the headers for all main Java
 sources with `javac -h` and replace the files under `JNI/generated`. Use the
 module's Protobuf dependency as the classpath and Java release 11, as in the
-Maven compiler configuration. The JNI parity test compares checked headers with
+Maven compiler configuration. Run Maven through `generate-sources` first and
+include the generated Java source under `target/generated-sources/openzl`. The JNI parity test compares checked headers with
 fresh compiler output. Compatibility exports without Java declarations belong
 in `JNI/OpenZLLegacyJni.h`.
 
@@ -83,7 +84,10 @@ number against Maven Central, strips and tests copies of the native libraries,
 then signs and stages the packages for approval in Sonatype.
 
 After Maven Central serves the new package, update the public changelog, Maven
-examples, and documentation against the published API.
+examples, and documentation against the published API. Update the published
+release validation coordinates and hashes in CI with the public guide. The
+`validate_public_examples.py` script compiles and executes the guide's Java
+snippets with the released Java, native classifier and Protobuf JARs.
 
 Before publishing, CI verifies the dependency license inventory and the finished
 base, source, Javadoc and platform archives. Windows runtime notices come from

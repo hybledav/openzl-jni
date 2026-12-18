@@ -74,7 +74,7 @@ bool initJniRefs(JNIEnv* env);
 void clearJniRefs(JNIEnv* env);
 
 NativeState* acquireState(ZL_GraphID graph);
-void recycleState(NativeState* state);
+void recycleState(NativeState* state) noexcept;
 
 NativeState* getState(JNIEnv* env, jobject obj);
 void setNativeHandle(JNIEnv* env, jobject obj, NativeState* value);
@@ -88,14 +88,24 @@ bool ensureDirectRange(JNIEnv* env,
         jint length,
         const char* name);
 
-void throwNew(JNIEnv* env, jclass clazz, const char* message);
+void throwNew(JNIEnv* env, jclass clazz, const char* message) noexcept;
 void throwArrayAllocationError(JNIEnv* env);
 void translateOpenZLException(JNIEnv* env, const char* operation) noexcept;
 
 jsize checkedJavaArraySize(size_t size);
 jbyteArray copyByteArrayToJava(JNIEnv* env, const void* data, size_t size);
-void throwIllegalState(JNIEnv* env, const std::string& message);
-void throwIllegalArgument(JNIEnv* env, const std::string& message);
+// Use non-allocating exception translation in catch handlers, including when
+// a native allocation has failed.
+void throwIllegalState(JNIEnv* env, const char* message) noexcept;
+void throwIllegalArgument(JNIEnv* env, const char* message) noexcept;
+inline void throwIllegalState(JNIEnv* env, const std::string& message) noexcept
+{
+    throwIllegalState(env, message.c_str());
+}
+inline void throwIllegalArgument(JNIEnv* env, const std::string& message) noexcept
+{
+    throwIllegalArgument(env, message.c_str());
+}
 
 ZL_GraphID graphIdFromOrdinal(jint ordinal);
 jint graphOrdinalFromId(ZL_GraphID graph);

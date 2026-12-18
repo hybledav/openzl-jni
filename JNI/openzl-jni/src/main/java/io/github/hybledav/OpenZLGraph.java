@@ -20,7 +20,7 @@ public enum OpenZLGraph {
     FSE(5, "fse", "Finite State Entropy only pipeline."),
     HUFFMAN(6, "huffman", "Huffman entropy coding pipeline."),
     ENTROPY(7, "entropy", "Generic entropy stage without transforms."),
-    CONSTANT(8, "constant", "Fast path for nearly constant inputs."),
+    CONSTANT(8, "constant", "Requires a nonempty stream of a single repeated value."),
     TRANSFORMER_NUMERIC(9, "transformer_numeric", "Neural selector for numeric compression graphs."),
     UNKNOWN(-2, "unknown", "The frame does not identify its encoder graph.");
 

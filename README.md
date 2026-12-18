@@ -12,7 +12,9 @@ OpenZL JNI also supports direct buffers and compressors trained on your samples.
 ## Install
 
 OpenZL JNI runs on Java 11 or newer. Add the Java artifact and one native artifact
-for your platform. Use the same version for both.
+for your platform. Use the same version for both. Development and CI builds can
+share a Maven version, so install both jars from the same CI run. Starting with
+the next release, Java checks the native binding source identity when it loads.
 
 ```xml
 <properties>
@@ -119,7 +121,7 @@ the same thread before writing the next message.
 
 The published package was built from [this source revision](https://github.com/hybledav/openzl-jni/tree/4af32f8d7bff3d8fd8f9c7b997a138344b4c0e08)
 with JDK 21. To build the current checkout on Linux x86-64, install CMake
-3.20.2 or newer and set `JAVA_HOME` to your build JDK. Use a fresh CMake build
+3.20.2 or newer and Python 3, then set `JAVA_HOME` to your build JDK. Use a fresh CMake build
 directory when switching JDKs.
 
 ```bash

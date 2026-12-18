@@ -14,7 +14,30 @@ final class OpenZLNative {
     private static final String RESOURCE_TEMPLATE = "/lib/%s/%s/%s";
     private static final AtomicBoolean LOADED = new AtomicBoolean(false);
 
+    private static UnsatisfiedLinkError identityFailure;
+
     private OpenZLNative() {}
+
+    private static native String buildIdentityNative();
+
+    private static void verifyLoadedLibrary() {
+        try {
+            String actual = buildIdentityNative();
+            verifyIdentity(actual);
+        } catch (UnsatisfiedLinkError failure) {
+            identityFailure = new UnsatisfiedLinkError("OpenZL JNI Java/native build mismatch. "
+                    + "Use both artifacts from the same source build. " + failure.getMessage());
+            identityFailure.initCause(failure);
+            throw identityFailure;
+        }
+        LOADED.set(true);
+    }
+
+    static void verifyIdentity(String actual) {
+        if (!OpenZLBuildIdentity.ID.equals(actual)) {
+            throw new UnsatisfiedLinkError("Expected " + OpenZLBuildIdentity.ID + ", native reports " + actual);
+        }
+    }
 
     static void load() {
         if (LOADED.get()) {
@@ -24,12 +47,15 @@ final class OpenZLNative {
             if (LOADED.get()) {
                 return;
             }
-        String os = normaliseOs(System.getProperty("os.name"));
-        String arch = normaliseArch(System.getProperty("os.arch"));
-        String mapped = System.mapLibraryName(LIBRARY_BASE_NAME);
-        String classifierArch = toClassifierArch(arch);
+            if (identityFailure != null) {
+                throw identityFailure;
+            }
+            String os = normaliseOs(System.getProperty("os.name"));
+            String arch = normaliseArch(System.getProperty("os.arch"));
+            String mapped = System.mapLibraryName(LIBRARY_BASE_NAME);
+            String classifierArch = toClassifierArch(arch);
 
-        String[] candidatePaths = buildCandidatePaths(os, arch, classifierArch, mapped);
+            String[] candidatePaths = buildCandidatePaths(os, arch, classifierArch, mapped);
 
             IOException extractionError = null;
             for (String resourcePath : candidatePaths) {
@@ -39,7 +65,7 @@ final class OpenZLNative {
                         Files.copy(in, temp, StandardCopyOption.REPLACE_EXISTING);
                         temp.toFile().deleteOnExit();
                         System.load(temp.toAbsolutePath().toString());
-                        LOADED.set(true);
+                        verifyLoadedLibrary();
                         return;
                     }
                 } catch (IOException ioe) {
@@ -53,8 +79,6 @@ final class OpenZLNative {
 
             try {
                 System.loadLibrary(LIBRARY_BASE_NAME);
-                LOADED.set(true);
-                return;
             } catch (UnsatisfiedLinkError ule) {
                 String message = String.format(Locale.ROOT,
                         "Unsupported platform for OpenZL JNI: %s/%s (checked %s)%n%s",
@@ -64,6 +88,7 @@ final class OpenZLNative {
                         ule.getMessage());
                 throw new UnsatisfiedLinkError(message);
             }
+            verifyLoadedLibrary();
         }
     }
 

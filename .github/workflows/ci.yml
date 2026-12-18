@@ -214,6 +214,44 @@ jobs:
             -Dplatform.classifier=${{ matrix.classifier }} \
             -Dgpg.skip=true -DskipTests clean package
 
+      - name: Validate published Java guide and Python regressions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          # Update these coordinates and checksums with the published guide.
+          release=0.3.0-3
+          grep -F "Published Maven release $release" docs/index.html
+          folder="$RUNNER_TEMP/published-guide"
+          mkdir -p "$folder"
+          base="https://repo.maven.apache.org/maven2/io/github/hybledav/openzl-jni/$release"
+          curl --fail --silent --show-error --retry 3 "$base/openzl-jni-$release.jar" -o "$folder/java.jar"
+          curl --fail --silent --show-error --retry 3 "$base/openzl-jni-$release-linux_amd64.jar" -o "$folder/native.jar"
+          printf '%s  %s\n' e19841e6cf179035776aa6b7b239b2820b91f9179acd07571e99fe20e2845c8a "$folder/java.jar" | sha256sum --check
+          printf '%s  %s\n' 16fd91f138f24cc4cfbb1268611a0991c8132a445dde0c23acc608ad4c2a2585 "$folder/native.jar" | sha256sum --check
+          protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
+          python3 scripts/validate_public_examples.py --classpath "$folder/java.jar:$folder/native.jar:$protobuf" --run
+
+      - name: Check Java/native identity against mismatched artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          folder="$RUNNER_TEMP/published-guide"
+          base="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar"
+          native="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-linux_amd64.jar"
+          protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
+          javac --release 11 -cp "$base" -d "$folder" scripts/validation/NativeIdentity.java
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity write-graph "$folder/graph.bin"
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity profile
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity serialized "$folder/graph.bin"
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity shadowed-handle
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity concurrent-handles
+          java -cp "$folder:$base:$folder/native.jar:$protobuf" NativeIdentity mismatch "$folder/graph.bin"
+          mkdir -p "$folder/old-native"
+          unzip -p "$folder/native.jar" lib/linux_amd64/libopenzl_jni.so > "$folder/old-native/libopenzl_jni.so"
+          java -Djava.library.path="$folder/old-native" -cp "$folder:$base:$protobuf" NativeIdentity mismatch "$folder/graph.bin"
+
       - name: Verify packaged JNI exports
         shell: bash
         run: |
@@ -249,6 +287,20 @@ jobs:
             --base-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar" \
             --native-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-${{ matrix.classifier }}.jar" \
             --count 2000 --output "${RUNNER_TEMP}/openzl-native-validation"
+
+      - name: Inject native exception failures
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          src="$PWD/cmake_build/_deps/openzl-src"
+          build="$PWD/cmake_build/_deps/openzl-build"
+          fault="$RUNNER_TEMP/openzl-faults.so"
+          c++ -std=c++17 -shared -fPIC -I"$src" -I"$src/include" -I"$src/cpp/include" \
+            -I"$build/include" -I"$build/cpp/include" scripts/validation/NativeExceptionFaults.cpp -o "$fault"
+          python3 scripts/validate_native.py \
+            --base-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar" \
+            --native-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-linux_amd64.jar" \
+            --fault-library "$fault" --modes faults --output "${RUNNER_TEMP}/openzl-native-validation/faults"
 
       - name: Upload native validation diagnostics
         if: always()
@@ -286,7 +338,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: openzl-jni-${{ matrix.classifier }}
-          retention-days: ${{ startsWith(github.ref, 'refs/heads/release/openzl-jni-') && 30 || 7 }}
+          retention-days: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/openzl-jni-')) && 30 || 7 }}
           if-no-files-found: error
           path: |
             JNI/openzl-jni/target/*${{ matrix.classifier }}*.jar

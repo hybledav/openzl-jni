@@ -36,6 +36,24 @@ if(NOT OPENZL_JNI_VERSION MATCHES "^((0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9
 endif()
 set(OPENZL_VERSION "${CMAKE_MATCH_1}")
 
+# CMake and Maven independently derive the same identity from the binding sources.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+file(GLOB CONFIGURE_ID_FILES CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/cmake/*.cmake"
+    "${PROJECT_SOURCE_DIR}/JNI/*.cpp"
+    "${PROJECT_SOURCE_DIR}/JNI/*.h")
+file(GLOB_RECURSE CONFIGURE_ID_SUBFILES CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/JNI/compressor/*"
+    "${PROJECT_SOURCE_DIR}/JNI/generated/*.h"
+    "${PROJECT_SOURCE_DIR}/JNI/protobuf/*"
+    "${PROJECT_SOURCE_DIR}/JNI/openzl-jni/src/main/java/*.java")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+    ${CONFIGURE_ID_FILES} ${CONFIGURE_ID_SUBFILES}
+    "${PROJECT_SOURCE_DIR}/scripts/build_identity.py")
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/scripts/build_identity.py"
+    --cpp "${CMAKE_CURRENT_BINARY_DIR}/openzl_build_identity.h"
+    COMMAND_ERROR_IS_FATAL ANY)
+
 FetchContent_Declare(
   openzl
   GIT_REPOSITORY https://github.com/meta/openzl.git
@@ -79,6 +97,7 @@ add_library(openzl_jni SHARED
     ${OPENZL_JNI_DIR}/DictionarySupport.cpp
     ${OPENZL_JNI_DIR}/OpenZLAdvanced.cpp
     ${OPENZL_JNI_DIR}/OpenZLCompressor.cpp
+    ${OPENZL_JNI_DIR}/OpenZLNative.cpp
     ${OPENZL_JNI_DIR}/OpenZLNativeSupport.cpp
     ${OPENZL_JNI_DIR}/OpenZLProtobuf.cpp
     ${OPENZL_JNI_DIR}/protobuf/StructuredProto.cpp

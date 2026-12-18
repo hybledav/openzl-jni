@@ -1,8 +1,10 @@
 # OpenZL JNI Java API
 
-This guide covers the Java API in OpenZL JNI 0.3.0-3. Start with the
-[installation and quick start](../README.md), then use the examples below
-to configure codecs, train compressors, and save dictionary bundles.
+This guide tracks the Java API in the current development checkout. It includes
+changes planned for JNI 0.3.0-4 that are unavailable in the published 0.3.0-3
+release. For published examples, use the [release documentation](https://hybledav.github.io/openzl-jni/).
+Build Java and native artifacts from the same checkout using the
+[development instructions](../CONTRIBUTING.md) to use the APIs below.
 
 ## Optional codec-output caching
 
@@ -68,6 +70,20 @@ that ID cache. Passing null to `setDictionaryBundleProvider` stops callbacks
 while retaining the loaded bundle. `close()` releases both. A provider shared
 across compressor instances must support concurrent calls; its returned array
 must remain stable for the duration of the decoding call.
+
+## Schema-aware Protobuf conversion
+
+Generic field-stream conversions to OpenZL or JSON require every populated field
+of the input to be representable by the registered descriptor. Development builds
+reject unknown fields and populated extensions, including nested fields and
+unknown fields in serialized map entries. They report the offending field number
+instead of silently dropping it. JSON conversion also validates the embedded message
+of each populated `google.protobuf.Any` before expanding its type URL, including
+embedded unknown fields and malformed wire payloads. OpenZL field streams preserve
+the Any value as bytes. Protobuf-to-Protobuf conversion validates and
+preserves the original wire bytes. For lossless forwarding across schema revisions,
+compress the original byte array with `OpenZLCompressor` until both peers agree
+on the schema. This does not impose a new constraint on raw-byte compression.
 
 ## Protobuf dictionary candidates
 

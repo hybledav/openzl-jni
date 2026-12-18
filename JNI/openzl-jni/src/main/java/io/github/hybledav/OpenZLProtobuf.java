@@ -16,6 +16,17 @@ import java.util.WeakHashMap;
  * behaviour of the {@code protobuf_cli} utility: payloads can be converted between raw
  * protobuf, OpenZL, and JSON representations, and compressors can be trained directly
  * from protobuf samples.
+ *
+ * <p>Use a descriptor that includes every field present in the input message.
+ * The generic OpenZL field streams cannot carry unknown fields or reconstruct
+ * populated Protobuf extensions. Conversion to OpenZL or JSON and generic graph
+ * training reject these fields, including those in nested messages, with
+ * {@link IllegalArgumentException}. JSON conversion also checks messages
+ * packed inside {@code google.protobuf.Any} before expanding them through their type URL.
+ * OpenZL conversion preserves Any's value bytes without expanding them.
+ * Protobuf-to-Protobuf conversion validates and returns the original wire bytes.
+ * Use raw-byte compression to compress unknown fields or extensions without
+ * a matching representation.
  */
 public final class OpenZLProtobuf {
     private OpenZLProtobuf() {}
@@ -220,7 +231,8 @@ public final class OpenZLProtobuf {
 
     /**
      * Overrides the minimum number of samples for automatic training of this message type.
-     * The default is four. Eligible samples must be at least 1 KiB and at most
+     * The default is four. Only Protobuf-to-OpenZL conversions with the default
+     * serializer collect samples. Eligible samples must be at least 1 KiB and at most
      * 24 MiB divided by the configured minimum. Other messages can still be converted.
      * Nonpositive values leave the current setting unchanged.
      *
@@ -248,11 +260,7 @@ public final class OpenZLProtobuf {
         Objects.requireNonNull(inputProtocol, "inputProtocol");
         Objects.requireNonNull(outputProtocol, "outputProtocol");
         Objects.requireNonNull(descriptor, "descriptor");
-        if (offset < 0 || length < 0 || offset + length > payload.length) {
-            throw new IndexOutOfBoundsException(
-                    "Invalid offset/length: offset=" + offset + ", length=" + length
-                            + ", payloadLength=" + payload.length);
-        }
+        Objects.checkFromIndexSize(offset, length, payload.length);
         registerSchema(descriptor.getFile());
         return convertSliceNative(payload,
                 offset,

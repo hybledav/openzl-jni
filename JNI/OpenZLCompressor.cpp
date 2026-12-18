@@ -1,5 +1,6 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLNativeSupport.h"
+#include "OpenZLLegacyJni.h"
 #include "absl/strings/escaping.h"
 #include "openzl/cpp/CParam.hpp"
 #include "openzl/cpp/CCtx.hpp"
@@ -251,7 +252,7 @@ jobjectArray trainFromDirectoryImpl(JNIEnv* env,
 } // namespace
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setTryGraphCacheBudgetNative(
-        JNIEnv* env, jobject obj, jlong bytes)
+        JNIEnv* env, jobject obj, jlong bytes) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "setTryGraphCacheBudget")) return;
@@ -265,14 +266,19 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setTr
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "setTryGraphCacheBudget");
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_getTryGraphCacheBudgetNative(
-        JNIEnv* env, jobject obj)
+        JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "getTryGraphCacheBudget")) return 0;
     return static_cast<jlong>(state->tryGraphCacheBudget);
+} catch (...) {
+    translateOpenZLException(env, "getTryGraphCacheBudget");
+    return 0;
 }
 
 static jobjectArray trainCandidatesFromDirectory(
@@ -299,23 +305,29 @@ static jobjectArray trainCandidatesFromDirectory(
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesFromDirectoryNative(
         JNIEnv* env, jclass, jstring profileName, jstring directory,
         jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
-        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining)
+        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining) try
 {
     return trainCandidatesFromDirectory(env, profileName, directory, nullptr, maxTimeSecs, threads, numSamples,
             pareto, maxNumCandidates, formatVersion, dictionaryTraining);
+} catch (...) {
+    translateOpenZLException(env, "trainCandidatesFromDirectory");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainCandidatesWithArgumentFromDirectoryNative(
         JNIEnv* env, jclass, jstring profileName, jstring directory, jstring profileArgument,
         jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
-        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining)
+        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining) try
 {
     return trainCandidatesFromDirectory(env, profileName, directory, profileArgument, maxTimeSecs, threads, numSamples,
             pareto, maxNumCandidates, formatVersion, dictionaryTraining);
+} catch (...) {
+    translateOpenZLException(env, "trainCandidatesWithArgumentFromDirectory");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureTrainedNative(
-        JNIEnv* env, jobject obj, jstring profileName, jbyteArray serialized, jbyteArray dictionaryBundle)
+        JNIEnv* env, jobject obj, jstring profileName, jbyteArray serialized, jbyteArray dictionaryBundle) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "configureTrained")) return;
@@ -346,15 +358,20 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         openzl::unwrap(ZL_DCtx_resetParameters(state->dctx));
         state->compressor = std::move(compressor);
         state->startingGraph = graph;
+        // The decoding context borrows this pointer, including if reset() fails.
+        ZL_DCtx_refDictLoader(state->dctx, loader
+                ? ZL_FatBundleDictLoader_getDictLoader(loader->get()) : nullptr);
         state->dictionaryLoader = std::move(loader);
         state->reset();
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "configureTrained");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDictionaryBundleNative(
-        JNIEnv* env, jobject obj, jbyteArray dictionaryBundle)
+        JNIEnv* env, jobject obj, jbyteArray dictionaryBundle) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "setDictionaryBundle")) return;
@@ -365,10 +382,12 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDi
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "setDictionaryBundle");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureBruteForceNative(
-        JNIEnv* env, jobject obj, jintArray candidates)
+        JNIEnv* env, jobject obj, jintArray candidates) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "configureBruteForce")) return;
@@ -384,6 +403,8 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "configureBruteForce");
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_serializeCompressorNative(
@@ -398,19 +419,16 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     return nullptr;
 }
 
-extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_nativeCreate(JNIEnv*, jobject, jint graphOrdinal)
+extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_nativeCreate(JNIEnv* env, jobject, jint graphOrdinal) try
 {
-    try {
-        ZL_GraphID graph = graphIdFromOrdinal(graphOrdinal);
-        NativeState* state = acquireState(graph);
-        return reinterpret_cast<jlong>(state);
-    } catch (const std::exception& e) {
-        fprintf(stderr, "Failed to initialize NativeState: %s\n", e.what());
-        return 0;
-    }
+    ZL_GraphID graph = graphIdFromOrdinal(graphOrdinal);
+    return reinterpret_cast<jlong>(acquireState(graph));
+} catch (...) {
+    translateOpenZLException(env, "create");
+    return 0;
 }
 
-extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setParameter(JNIEnv* env, jobject obj, jint param, jint value)
+extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setParameter(JNIEnv* env, jobject obj, jint param, jint value) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "setParameter")) {
@@ -425,15 +443,20 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setPa
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "setParameter");
 }
 
-extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getParameter(JNIEnv* env, jobject obj, jint param)
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getParameter(JNIEnv* env, jobject obj, jint param) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "getParameter")) {
         return 0;
     }
     return state->compressor.getParameter(static_cast<openzl::CParam>(param));
+} catch (...) {
+    translateOpenZLException(env, "getParameter");
+    return 0;
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serialize(JNIEnv* env, jobject obj) try
@@ -458,7 +481,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_se
     return nullptr;
 }
 
-extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serializeToJson(JNIEnv* env, jobject obj)
+extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serializeToJson(JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "serializeToJson")) {
@@ -466,11 +489,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_se
     }
     std::string result = state->compressor.serializeToJson();
     return env->NewStringUTF(result.c_str());
+} catch (...) {
+    translateOpenZLException(env, "serializeToJson");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_maxCompressedSizeNative(JNIEnv* env,
         jclass,
-        jint inputSize)
+        jint inputSize) try
 {
     if (inputSize < 0) {
         throwNew(env, JniRefs().illegalArgumentException, "inputSize must be non-negative");
@@ -483,25 +509,34 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_maxC
         return -1;
     }
     return static_cast<jlong>(bound);
+} catch (...) {
+    translateOpenZLException(env, "maxCompressedSize");
+    return -1;
 }
 
-extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_resetNative(JNIEnv* env, jobject obj)
+extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_resetNative(JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "reset")) {
         return;
     }
     state->reset();
+} catch (...) {
+    translateOpenZLException(env, "reset");
 }
 
-extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_destroyCompressor(JNIEnv* env, jobject obj)
+extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_destroyCompressor(JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "destroy")) {
         return;
     }
-    recycleState(state);
     setNativeHandle(env, obj, nullptr);
+    if (!env->ExceptionCheck()) {
+        recycleState(state);
+    }
+} catch (...) {
+    translateOpenZLException(env, "destroyCompressor");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_destroyCompressorHandleNative(JNIEnv*, jclass, jlong handle)
@@ -588,7 +623,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureSddlNative(JNIEnv* env,
         jobject obj,
-        jbyteArray compiledDescription)
+        jbyteArray compiledDescription) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "configureSddl")) {
@@ -605,16 +640,12 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         return;
     }
 
-    void* bytes = env->GetPrimitiveArrayCritical(compiledDescription, nullptr);
-    if (bytes == nullptr) {
-        throwNew(env, JniRefs().outOfMemoryError, "Unable to access compiled description");
+    const auto description = copyArrayBytes(env, compiledDescription);
+    if (env->ExceptionCheck()) {
         return;
     }
-
     auto result = ZL_SDDL_setupProfile(
-            state->compressor.get(), bytes, static_cast<size_t>(length));
-
-    env->ReleasePrimitiveArrayCritical(compiledDescription, bytes, JNI_ABORT);
+            state->compressor.get(), description.data(), description.size());
 
     if (ZL_RES_isError(result)) {
         auto context = state->compressor.getErrorContextString(result);
@@ -627,11 +658,13 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
     }
 
     state->setGraph(ZL_RES_value(result));
+} catch (...) {
+    translateOpenZLException(env, "configureSddl");
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDataArenaNative(JNIEnv* env,
         jobject obj,
-        jint arenaOrdinal)
+        jint arenaOrdinal) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "setDataArena")) {
@@ -656,10 +689,12 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDa
         throwIllegalState(env, message);
         return;
     }
+} catch (...) {
+    translateOpenZLException(env, "setDataArena");
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_listProfilesNative(JNIEnv* env,
-        jclass)
+        jclass) try
 {
     const auto& profiles = openzl::cli::compressProfiles();
     jclass stringClass = env->FindClass("java/lang/String");
@@ -683,6 +718,9 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         env->DeleteLocalRef(jstr);
     }
     return arr;
+} catch (...) {
+    translateOpenZLException(env, "listProfiles");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainFromDirectoryNative(JNIEnv* env,
@@ -692,7 +730,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         jint maxTimeSecs,
         jint threads,
         jint numSamples,
-        jboolean pareto)
+        jboolean pareto) try
 {
     if (profileName == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "profileName");
@@ -719,6 +757,9 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
     env->ReleaseStringUTFChars(dirPath, dirChars);
 
     return trainFromDirectoryImpl(env, profile, dir, maxTimeSecs, threads, numSamples, pareto);
+} catch (...) {
+    translateOpenZLException(env, "trainFromDirectory");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainNative(JNIEnv* env,
@@ -728,7 +769,7 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
         jint maxTimeSecs,
         jint threads,
         jint numSamples,
-        jboolean pareto)
+        jboolean pareto) try
 {
     if (profileName == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "profileName");
@@ -807,11 +848,14 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
 cleanup:
     fs::remove_all(tmpDir, ec);
     return result;
+} catch (...) {
+    translateOpenZLException(env, "train");
+    return nullptr;
 }
 
 // These entry points retain the legacy byte[][] API while honoring saved parameters.
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileNative(
-        JNIEnv* env, jclass, jstring profileName, jbyteArray input)
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileCheckedNative(
+        JNIEnv* env, jclass, jstring profileName, jbyteArray input) try
 {
     if (!profileName || !input) {
         throwNew(env, JniRefs().nullPointerException, "profileName and input are required");
@@ -842,10 +886,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "compressWithProfile");
+    return nullptr;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedNative(
-        JNIEnv* env, jclass, jstring profileName, jbyteArray serialized, jbyteArray input)
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedCheckedNative(
+        JNIEnv* env, jclass, jstring profileName, jbyteArray serialized, jbyteArray input) try
 {
     if (!profileName || !serialized || !input) {
         throwNew(env, JniRefs().nullPointerException, "profileName, serialized and input are required");
@@ -876,6 +923,25 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "compressWithSerialized");
+    return nullptr;
+}
+
+// Older Java releases still declare these methods as native. Their symbols
+// remain available, while the current Java wrappers verify identity first.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileNative(
+        JNIEnv* env, jclass cls, jstring profileName, jbyteArray input)
+{
+    return Java_io_github_hybledav_OpenZLCompressor_compressWithProfileCheckedNative(
+            env, cls, profileName, input);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedNative(
+        JNIEnv* env, jclass cls, jstring profileName, jbyteArray serialized, jbyteArray input)
+{
+    return Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedCheckedNative(
+            env, cls, profileName, serialized, input);
 }
 
 namespace {
@@ -958,25 +1024,33 @@ jbyteArray compileSddl(JNIEnv* env,
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNative(JNIEnv* env,
-        jclass, jstring source, jboolean includeDebugInfo, jint verbosity)
+        jclass, jstring source, jboolean includeDebugInfo, jint verbosity) try
 {
     return compileSddl(env, source, nullptr, includeDebugInfo, verbosity);
+} catch (...) {
+    translateOpenZLException(env, "compile");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLSddl_compileNamedNative(JNIEnv* env,
-        jclass, jstring source, jstring sourceName, jboolean includeDebugInfo, jint verbosity)
+        jclass, jstring source, jstring sourceName, jboolean includeDebugInfo, jint verbosity) try
 {
     return compileSddl(env, source, sourceName, includeDebugInfo, verbosity);
+} catch (...) {
+    translateOpenZLException(env, "compileNamed");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*)
 {
     void* envVoid = nullptr;
-    if (vm != nullptr && vm->GetEnv(&envVoid, JNI_VERSION_1_6) == JNI_OK) {
-        JNIEnv* env = static_cast<JNIEnv*>(envVoid);
-        if (!initJniRefs(env) && env->ExceptionCheck()) {
-            env->ExceptionClear();
-        }
+    if (vm == nullptr || vm->GetEnv(&envVoid, JNI_VERSION_1_6) != JNI_OK) {
+        return JNI_ERR;
+    }
+    JNIEnv* env = static_cast<JNIEnv*>(envVoid);
+    if (!initJniRefs(env)) {
+        clearJniRefs(env);
+        return JNI_ERR;
     }
     return JNI_VERSION_1_6;
 }

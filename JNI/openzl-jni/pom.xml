@@ -241,6 +241,14 @@
                 <version>3.6.0</version>
                 <executions>
                     <execution>
+                        <id>add-build-identity-source</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>add-source</goal></goals>
+                        <configuration>
+                            <sources><source>${project.build.directory}/generated-sources/openzl</source></sources>
+                        </configuration>
+                    </execution>
+                    <execution>
                         <id>add-jmh-sources</id>
                         <phase>generate-test-sources</phase>
                         <goals>
@@ -263,6 +271,19 @@
                     <classpathScope>test</classpathScope>
                 </configuration>
                 <executions>
+                    <execution>
+                        <id>generate-build-identity</id>
+                        <phase>generate-sources</phase>
+                        <goals><goal>exec</goal></goals>
+                        <configuration>
+                            <executable>python3</executable>
+                            <arguments>
+                                <argument>${project.basedir}/../../scripts/build_identity.py</argument>
+                                <argument>--java</argument>
+                                <argument>${project.build.directory}/generated-sources/openzl</argument>
+                            </arguments>
+                        </configuration>
+                    </execution>
                     <execution>
                         <id>javadoc-notices</id>
                         <phase>package</phase>

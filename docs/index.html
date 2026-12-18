@@ -189,14 +189,14 @@
 <body>
   <div class="page">
     <header class="page-header">
-      <p class="version">Maven release 0.3.0-3</p>
+      <p class="version">Published Maven release 0.3.0-3</p>
       <h1>OpenZL JNI documentation</h1>
-      <p class="intro">Java bindings for Meta’s OpenZL compression engine.</p>
+      <p class="intro">Java bindings for Meta’s OpenZL compression engine. The examples below target the published release. Development-only behavior is labeled separately.</p>
       <ul class="project-links">
         <li><a href="https://github.com/hybledav/openzl-jni">GitHub repository</a></li>
         <li><a href="https://github.com/hybledav/openzl-jni/blob/main/CHANGELOG.md">Changelog</a></li>
         <li><a href="https://repo.maven.apache.org/maven2/io/github/hybledav/openzl-jni/0.3.0-3/">Maven Central</a></li>
-        <li><a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></li>
+        <li><a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Development API reference</a></li>
       </ul>
     </header>
 
@@ -223,7 +223,7 @@
         <section id="getting-started">
           <span id="release-0-3"></span>
           <h2>Installation</h2>
-          <p>OpenZL JNI runs on Java 11 or newer. Add the Java artifact and one native artifact for your platform. Use the same version for both.</p>
+          <p>OpenZL JNI runs on Java 11 or newer. Add the Java artifact and one native artifact for your platform. Use the same version for both. CI previews can reuse a Maven version; take both artifacts from the same workflow run.</p>
           <pre tabindex="0"><code class="language-xml">&lt;properties&gt;
     &lt;openzl-jni.version&gt;0.3.0-3&lt;/openzl-jni.version&gt;
 &lt;/properties&gt;
@@ -334,8 +334,9 @@ try (OpenZLBufferManager buffers = OpenZLBufferManager.builder()
             <code>OpenZLCompressor.maxCompressedSize(int)</code> returns the upper bound used by <code>acquireForCompression</code>.
             Use writable destination buffers and keep the input and output regions disjoint.
             Return the exact pooled buffer on the thread that borrowed it, then stop using it.
-            Closing the manager clears returned buffers on all workers. Buffers still held by callers
-            remain valid, and the manager ignores any later return of those buffers.
+            In 0.3.0-3, closing the manager clears the returned-buffer cache on the calling thread.
+            Clear worker-local caches on their owning threads; buffers already held by callers must
+            remain their responsibility. Development builds change the cross-worker cleanup behavior.
           </p>
         </section>
 
@@ -453,17 +454,17 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             info.flavor());
 }</code></pre>
           <p>
-            <code>originalSize()</code> sums the decoded payload bytes of every output. The
-            <code>compressionRatio()</code> divides the compressed size by that total.
-            <code>outputs()</code> lists each stream's type, decoded size and element count when available.
-            <code>flavor()</code> returns <code>MIXED</code> when outputs have different types.
-            OpenZL frames do not identify their encoder graph, so <code>graph()</code> reports <code>UNKNOWN</code>.
+            In 0.3.0-3, inspection describes the first output stream. For a multi-output frame,
+            <code>originalSize()</code> and <code>compressionRatio()</code> do not describe the complete decoded payload.
+            OpenZL frames do not identify the encoder graph. Treat this release's <code>graph()</code>
+            result as a heuristic. Full output metadata and <code>UNKNOWN</code> graph reporting are
+            available in development builds.
           </p>
           <p>
             Use <code>serializeToJson()</code> to inspect the configured graph. Use
             <a href="#saved-graphs"><code>serializeCompressor()</code></a> for binary
             graph persistence and keep the profile name and any dictionary bundle needed to reload it.
-            The deprecated <code>serialize()</code> returns the graph bytes as Base64.
+            Use the binary method in 0.3.0-3. The older <code>serialize()</code> string method can truncate or misinterpret binary graph data. Base64 serialization is a development-build change.
           </p>
         </section>
 
@@ -489,7 +490,7 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
               <tr><td><code>FSE</code></td><td>Finite State Entropy.</td></tr>
               <tr><td><code>HUFFMAN</code></td><td>Huffman-only entropy stage.</td></tr>
               <tr><td><code>ENTROPY</code></td><td>Generic entropy coding.</td></tr>
-              <tr><td><code>CONSTANT</code></td><td>Fast path for constant or near-constant inputs.</td></tr>
+              <tr><td><code>CONSTANT</code></td><td>Requires a nonempty stream of exactly one repeated value.</td></tr>
               <tr><td><code>TRANSFORMER_NUMERIC</code></td><td>Neural selection of numeric compression graphs.</td></tr>
             </tbody>
           </table>
@@ -515,7 +516,7 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
               <tr><td><code>LITTLE_ENDIAN_UNSIGNED_64</code></td><td><code>le-u64</code></td><td>Little-endian unsigned 64-bit values.</td></tr>
               <tr><td><code>PARQUET</code></td><td><code>parquet</code></td><td>Columnar data exported from Parquet.</td></tr>
               <tr><td><code>SDDL</code></td><td><code>sddl</code></td><td>SDDL description file, passed with <code>descriptionPath</code>.</td></tr>
-              <tr><td><code>SAO</code></td><td><code>sao</code></td><td>Sample Adaptive Optimisation pipeline.</td></tr>
+              <tr><td><code>SAO</code></td><td><code>sao</code></td><td>Binary Smithsonian Astrophysical Observatory star catalog in the Silesia corpus layout.</td></tr>
               <tr><td><code>LZ</code></td><td><code>lz</code></td><td>OpenZL’s native LZ engine for byte input.</td></tr>
               <tr><td><code>ZSTD</code></td><td><code>zstd</code></td><td>Zstandard profile, including dictionary training.</td></tr>
               <tr><td><code>BIG_ENDIAN_<wbr>SIGNED_<wbr>16/32/64</code></td><td><code>be-i16 / be-i32 / be-i64</code></td><td>Signed big-endian sequences supplied as bytes.</td></tr>
@@ -559,11 +560,10 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
             <li><code>trainCandidatesFromDirectory(profile, directory, options)</code>
               accepts an existing sample directory.</li>
           </ul>
-          <p>For SDDL or SDDL2, pass the description file path as the third argument before the
-            training options. Keep that file outside the sample directory. The same overloads
-            accept a one-byte CSV separator or a compressor directory for
-            <code>numeric-ml-selector-64</code> in builds that support training it.
-            Each profile accepts one value.</p>
+          <p>The published 0.3.0-3 training methods accept the profile name, samples or sample directory,
+            and options. Training profiles that need an additional argument (such as an SDDL description
+            path, a custom CSV separator or a numeric selector compressor directory) require the
+            development overloads described in the development API reference.</p>
           <p>Both methods return <code>TrainedCompressor[]</code>. Check for an empty
             result before selecting a candidate, then load it with
             <code>configureTrained(candidate)</code>. A candidate contains its profile
@@ -642,7 +642,7 @@ try (OpenZLCompressor writer = new OpenZLCompressor();
             self-contained training with <code>dictionaryTraining = false</code>
             for format 24. For dictionary-aware Protobuf conversion, train with
             <code>OpenZLProtobuf.trainCandidates</code> and keep the graph and bundle together.
-            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></p>
+            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Development API reference</a></p>
         </section>
 
         <section id="saved-graphs">
@@ -706,14 +706,15 @@ try (OpenZLCompressor writer = new OpenZLCompressor()) {
               before calling <code>OpenZLProtobuf.train</code>. Pass the resulting
               graph to the conversion overload that accepts a trained compressor.
               Automatic Protobuf conversion defaults to format 27.</li>
-            <li><code>OpenZLStructuredProtobuf.train</code> produces graphs for
-              structured field streams. Its compression methods use the trained
-              frame version when given that graph. Structured training rejects
-              versions unsupported by its graphs and dictionary training.</li>
+            <li><code>OpenZLStructuredProtobuf.train</code> produces graphs for structured field streams.
+              The 0.3.0-3 implementation forwards time, worker count, sample count and Pareto selection.
+              It does not apply the requested frame version, limit returned candidates or validate the
+              dictionary training option. Use the separate byte or generic Protobuf training path if
+              format 24 is required. Development builds validate these structured options.</li>
           </ul>
-          <p id="unreleased-interfaces">The API reference covers typed inputs,
-            compressor options and dictionary providers.
-            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Java API reference</a></p>
+          <p id="unreleased-interfaces">The development API reference tracks the current source checkout and may describe
+            interfaces absent from 0.3.0-3.
+            <a href="https://github.com/hybledav/openzl-jni/blob/main/docs/JAVA_API.md">Development API reference</a></p>
         </section>
       </main>
     </div>
