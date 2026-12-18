@@ -104,14 +104,10 @@ struct FieldStreams {
 
 bool openFieldStreams(const std::vector<openzl::Output>& streams, FieldStreams& readers)
 {
-    if (streams.size() != kNumInputs) return false;
-    constexpr std::array<size_t, kNumInputs> widths{4,4,4,4,8,4,8,4,8,1,4,0};
+    static_assert(kLegacyStreamWidths.size() == kNumInputs);
+    if (!hasLegacyStreamLayout(streams)) return false;
     for (size_t i = 0; i < streams.size(); ++i) {
         const auto& stream = streams[i];
-        const auto type = stream.type();
-        if (type != openzl::Type::Serial && (type != openzl::Type::Numeric || stream.eltWidth() != widths[i])) {
-            return false;
-        }
         if (const auto size = stream.contentSize()) {
             readers.readers[i].reset(std::string_view(static_cast<const char*>(stream.ptr()), size));
         }
@@ -205,6 +201,9 @@ std::string decompressBoundedLegacyProtobuf(std::string_view frame, const Messag
 {
     openzl::DCtx decoder;
     const auto outputs = decoder.decompress(frame);
+    if (hasTaggedStructuredControls(outputs) || hasOrderedStructuredControlHeaders(outputs)) {
+        throw ProtobufLayoutMismatch("Structured protobuf controls in legacy decoder");
+    }
     FieldStreams readers;
     if (!openFieldStreams(outputs, readers)) throw ProtobufLayoutMismatch("Unexpected output type");
 

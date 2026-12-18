@@ -30,13 +30,13 @@
 namespace openzl::protobuf {
 namespace {
 
-constexpr int kStructuredFieldIdTag = -1;
-constexpr int kStructuredFieldTypeTag = -2;
-constexpr int kStructuredFieldLengthTag = -3;
-constexpr uint32_t kStructuredControlMagic = 0x5A4C5053u;
-constexpr uint32_t kStructuredControlFieldIds = 1u;
-constexpr uint32_t kStructuredControlFieldTypes = 2u;
-constexpr uint32_t kStructuredControlFieldLengths = 3u;
+using jni::kStructuredFieldIdTag;
+using jni::kStructuredFieldTypeTag;
+using jni::kStructuredFieldLengthTag;
+using jni::kStructuredControlMagic;
+using jni::kStructuredControlFieldIds;
+using jni::kStructuredControlFieldTypes;
+using jni::kStructuredControlFieldLengths;
 constexpr size_t kMaxRetainedControlWords = 256 * 1024 / sizeof(uint32_t);
 constexpr uint32_t kStructuredRootPathHash = 0x811c9dc5u;
 constexpr uint32_t kStructuredFnvPrime = 0x01000193u;
@@ -398,44 +398,48 @@ struct StructuredDecodedFrame {
     size_t remainingTypeWords = 0;
 };
 
-uint32_t stripStructuredControlHeader(StructuredValueCursor& cursor)
+void stripStructuredControlHeader(StructuredValueCursor& cursor, uint32_t expectedKind)
 {
-    uint32_t magic = 0;
-    uint32_t kind = 0;
-    cursor.data.readLE(magic);
-    cursor.data.readLE(kind);
-    if (magic != kStructuredControlMagic) {
-        throw std::runtime_error("Structured control stream missing magic header");
+    if (jni::structuredControlKind(cursor.bytes) != expectedKind) {
+        throw std::runtime_error("Structured protobuf control header does not match its tag");
     }
-    return kind;
+    uint32_t ignored = 0;
+    cursor.data.readLE(ignored);
+    cursor.data.readLE(ignored);
 }
 
-bool tryAssignStructuredControl(StructuredDecodedFrame& frame, std::unique_ptr<StructuredValueCursor>& cursor)
+void assignUntaggedStructuredControls(StructuredDecodedFrame& frame)
 {
-    if (cursor->bytes.size() < 2 * sizeof(uint32_t)) {
-        return false;
+    // Do not consume a candidate until all three controls can be identified.
+    // Legacy value streams can start with one or more valid-looking headers.
+    std::array<std::unique_ptr<StructuredValueCursor>*, 3> controls{
+            &frame.fieldIds, &frame.fieldTypes, &frame.fieldLengths};
+    std::array<StructuredValueCursor*, 3> candidates{};
+    std::array<bool, 3> duplicate{};
+    for (const auto& cursor : frame.orderedValues) {
+        const uint32_t kind = jni::structuredControlKind(cursor->bytes);
+        if (kind == 0 || *controls[kind - 1]) continue;
+        const auto index = kind - 1;
+        if (candidates[index]) duplicate[index] = true;
+        else candidates[index] = cursor.get();
     }
-    uint32_t magic = 0;
-    openzl::protobuf::StringReader(cursor->bytes).readLE(magic);
-    if (magic != kStructuredControlMagic) {
-        return false;
+    for (size_t i = 0; i < controls.size(); ++i) {
+        if (!*controls[i] && !candidates[i]) return;
     }
-    switch (stripStructuredControlHeader(*cursor)) {
-        case kStructuredControlFieldIds:
-            if (frame.fieldIds) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldIds = std::move(cursor);
-            return true;
-        case kStructuredControlFieldTypes:
-            if (frame.fieldTypes) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldTypes = std::move(cursor);
-            return true;
-        case kStructuredControlFieldLengths:
-            if (frame.fieldLengths) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldLengths = std::move(cursor);
-            return true;
-        default:
-            throw std::runtime_error("Unknown structured control stream kind");
+    if (std::any_of(duplicate.begin(), duplicate.end(), [](bool value) { return value; })) {
+        throw std::runtime_error("Structured protobuf frame contains ambiguous untagged control streams");
     }
+    for (auto& cursor : frame.orderedValues) {
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (candidates[i] && cursor.get() == candidates[i]) {
+                stripStructuredControlHeader(*cursor, static_cast<uint32_t>(i + 1));
+                *controls[i] = std::move(cursor);
+                break;
+            }
+        }
+    }
+    frame.orderedValues.erase(std::remove_if(frame.orderedValues.begin(), frame.orderedValues.end(),
+            [](const auto& cursor) { return !cursor; }), frame.orderedValues.end());
 }
 
 template <typename T>
@@ -628,34 +632,42 @@ size_t readStructuredMessage(
 StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>& outputs)
 {
     StructuredDecodedFrame frame;
-    for (const auto& output : outputs) {
+    const bool orderedControls = jni::hasOrderedStructuredControlHeaders(outputs);
+    bool taggedControl = false;
+    std::array<std::unique_ptr<StructuredValueCursor>*, 3> controls{
+            &frame.fieldIds, &frame.fieldTypes, &frame.fieldLengths};
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        const auto& output = outputs[i];
         auto cursor = std::make_unique<StructuredValueCursor>(output, output.contentSize());
         const auto metadata = output.getIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID);
-        if (!metadata.has_value()) {
-            if (tryAssignStructuredControl(frame, cursor)) {
-                continue;
+        uint32_t kind = metadata ? jni::expectedStructuredControlKind(*metadata) : 0;
+        if (kind != 0) taggedControl = true;
+        if (orderedControls && i < controls.size()) {
+            // The producer's ordered headers are authoritative. Later value
+            // streams with identical leading bytes are ordinary values.
+            const auto orderedKind = static_cast<uint32_t>(i + 1);
+            if (metadata && kind != orderedKind) {
+                throw std::runtime_error("Structured protobuf control header does not match its tag");
             }
+            kind = orderedKind;
+        }
+        if (kind != 0) {
+            stripStructuredControlHeader(*cursor, kind);
+            if (*controls[kind - 1]) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
+            *controls[kind - 1] = std::move(cursor);
+        } else if (!metadata) {
             frame.orderedValues.emplace_back(std::move(cursor));
-            continue;
-        }
-        int tag = *metadata;
-        if (tag == kStructuredFieldIdTag) {
-            stripStructuredControlHeader(*cursor);
-            if (frame.fieldIds) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldIds = std::move(cursor);
-        } else if (tag == kStructuredFieldTypeTag) {
-            stripStructuredControlHeader(*cursor);
-            if (frame.fieldTypes) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldTypes = std::move(cursor);
-        } else if (tag == kStructuredFieldLengthTag) {
-            stripStructuredControlHeader(*cursor);
-            if (frame.fieldLengths) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
-            frame.fieldLengths = std::move(cursor);
         } else {
-            if (!frame.values.emplace(tag, std::move(cursor)).second) {
-                throw std::runtime_error("Structured protobuf frame contains duplicate field tag " + std::to_string(tag));
+            if (!frame.values.emplace(*metadata, std::move(cursor)).second) {
+                throw std::runtime_error("Structured protobuf frame contains duplicate field tag " + std::to_string(*metadata));
             }
         }
+    }
+    if (!taggedControl && !orderedControls && jni::hasLegacyStreamLayout(outputs)) {
+        throw jni::ProtobufLayoutMismatch("Structured frame missing control streams: legacy protobuf output layout");
+    }
+    if (!frame.fieldIds || !frame.fieldTypes || !frame.fieldLengths) {
+        assignUntaggedStructuredControls(frame);
     }
     if (!frame.fieldIds || !frame.fieldTypes || !frame.fieldLengths) {
         std::string details = "Structured frame missing control streams outputs=" + std::to_string(outputs.size())
@@ -688,6 +700,7 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
                 details += wordsBuf;
             }
         }
+        if (taggedControl) throw std::runtime_error(details);
         throw jni::ProtobufLayoutMismatch(details);
     }
     constexpr size_t controlHeaderWords = 2;

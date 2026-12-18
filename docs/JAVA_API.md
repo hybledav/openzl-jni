@@ -107,9 +107,10 @@ training attempts, failures, discarded attempts, graph application failures,
 and the most recent failure category. Default conversion can retry training
 on a fresh batch after a failure.
 
-Structured Protobuf encoding, decoding and graph training reject schemas with
-colliding scalar field path tags. The collision diagnostic identifies both
-paths. Use another representation for those schemas. A layout mismatch when
+Structured Protobuf encoding, decoding and graph training require an acyclic
+schema within the supported message nesting and field-path limits. Every scalar
+field path must have a unique stream tag. The collision diagnostic identifies
+both paths. Use another representation for those schemas. A layout mismatch when
 opening decoded streams is reported as `OpenZLLayoutMismatchException`, an
 `IllegalStateException` subtype, which distinguishes alternate stream layouts
 from ordinary frame corruption and reconstruction failures.
