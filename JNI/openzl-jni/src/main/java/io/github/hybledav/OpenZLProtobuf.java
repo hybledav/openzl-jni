@@ -27,6 +27,12 @@ import java.util.WeakHashMap;
  * Protobuf-to-Protobuf conversion validates and returns the original wire bytes.
  * Use raw-byte compression to compress unknown fields or extensions without
  * a matching representation.
+ *
+ * <p>By default, Protobuf-to-OpenZL conversions without an explicit graph collect
+ * up to four eligible samples and may train synchronously on the calling thread.
+ * See {@link #configureTraining(String, int)} and {@link #automaticTrainingStatus(String)}.
+ * Use {@link #convertUntrained(byte[], Protocol, Protocol, String)} for conversion
+ * without automatic training or set the type's minimum to zero to disable it.
  */
 public final class OpenZLProtobuf {
     private OpenZLProtobuf() {}
@@ -216,36 +222,69 @@ public final class OpenZLProtobuf {
         return convert(payload, inputProtocol, outputProtocol, null, descriptor);
     }
 
-    /**
-     * Overrides the minimum number of samples for automatic training of this descriptor.
-     * See {@link #configureTraining(String, int)} for corpus limits.
-     */
+    /** Configures or disables automatic training of this descriptor. See {@link #configureTraining(String, int)}. */
     public static void configureTraining(Descriptors.Descriptor descriptor, int minSamples) {
         Objects.requireNonNull(descriptor, "descriptor");
-        if (minSamples <= 0) {
-            return;
-        }
         registerSchema(descriptor.getFile());
         configureTraining(descriptor.getFullName(), minSamples);
     }
 
     /**
-     * Overrides the minimum number of samples for automatic training of this message type.
+     * Configures automatic training for this message type, shared by all calling threads.
      * The default is four. Only Protobuf-to-OpenZL conversions with the default
      * serializer collect samples. Eligible samples must be at least 1 KiB and at most
-     * 24 MiB divided by the configured minimum. Other messages can still be converted.
-     * Nonpositive values leave the current setting unchanged.
+     * 24 MiB divided by the configured minimum. An incomplete batch can remain in
+     * memory until training completes or this type is disabled. The raw sample budget
+     * of 24 MiB is per message type. It does not bound the native trainer's working memory.
      *
-     * @throws IllegalArgumentException if the minimum exceeds the 24-sample queue
+     * <p>The caller that completes a batch trains synchronously. The trainer's one-second
+     * setting is not a request latency bound. Zero disables training, clears queued samples
+     * and discards any automatically trained graph for the type. A running training call
+     * must finish, but its result is discarded after disabling or changing the minimum.
+     * Later default conversions use the built-in graph when disabled.
+     * Changing a positive minimum leaves an already published graph available until disabled.
+     * Training and application failures are visible in {@link #automaticTrainingStatus(String)}.
+     *
+     * @throws IllegalArgumentException if the minimum is outside 0..24
      */
     public static void configureTraining(String messageType, int minSamples) {
         Objects.requireNonNull(messageType, "messageType");
-        if (minSamples <= 0) {
-            return;
-        }
         OpenZLNative.load();
         configureTrainingNative(messageType, minSamples);
     }
+
+    /** Returns an atomic snapshot of automatic training for a message type across all threads. */
+    public static AutomaticTrainingStatus automaticTrainingStatus(String messageType) {
+        Objects.requireNonNull(messageType, "messageType");
+        OpenZLNative.load();
+        return new AutomaticTrainingStatus(automaticTrainingStatusNative(messageType));
+    }
+
+    public static final class AutomaticTrainingStatus {
+        public enum Failure { NONE, NO_GRAPH, TRAINING_EXCEPTION, APPLICATION_EXCEPTION }
+        private final long[] values;
+        private AutomaticTrainingStatus(long[] values) { this.values = values; }
+        /** Minimum required samples, zero when training is disabled. */
+        public int minimumSamples() { return Math.toIntExact(values[0]); }
+        public int queuedSamples() { return Math.toIntExact(values[1]); }
+        /** Raw bytes held pending a complete batch. */
+        public long queuedBytes() { return values[2]; }
+        public int inFlightSamples() { return Math.toIntExact(values[3]); }
+        /** Raw bytes held by a synchronous trainer until it returns. */
+        public long inFlightBytes() { return values[4]; }
+        public boolean inProgress() { return inFlightSamples() != 0; }
+        /** A trained graph has been published for this type. A thread may still fail to apply it. */
+        public boolean trainingComplete() { return values[5] != 0; }
+        /** Lifetime number of synchronous training attempts for the type. */
+        public long trainingAttempts() { return values[6]; }
+        public long trainingFailures() { return values[7]; }
+        /** Completed attempts discarded because training was reconfigured during the call. */
+        public long discardedAttempts() { return values[8]; }
+        public long applicationFailures() { return values[9]; }
+        /** Most recent failure category, including failures before the latest configuration change. */
+        public Failure lastFailure() { return Failure.values()[Math.toIntExact(values[10])]; }
+    }
+
     /**
      * Converts a sub-range of the payload, avoiding an intermediate array copy when the caller can
      * expose the backing buffer directly.
@@ -855,6 +894,7 @@ public final class OpenZLProtobuf {
             String messageType);
 
     private static native void configureTrainingNative(String messageType, int minSamples);
+    private static native long[] automaticTrainingStatusNative(String messageType);
 
     private static native void registerSchemaNative(byte[] descriptorSet);
 

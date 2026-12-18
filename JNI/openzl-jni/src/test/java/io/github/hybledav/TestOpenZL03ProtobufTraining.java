@@ -7,6 +7,10 @@ import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import org.junit.jupiter.api.Test;
 
+import java.nio.ByteBuffer;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+
 class TestOpenZL03ProtobufTraining {
     private static Descriptors.Descriptor schema(String name) throws Exception {
         var message = DescriptorProtos.DescriptorProto.newBuilder().setName(name)
@@ -42,11 +46,26 @@ class TestOpenZL03ProtobufTraining {
         byte[] first = sample(descriptor, 0);
         byte[] second = sample(descriptor, 1);
         byte[] before = OpenZLProtobuf.convert(first, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
+        var queued = OpenZLProtobuf.automaticTrainingStatus(name);
+        assertEquals(1, queued.queuedSamples());
+        assertEquals(first.length, queued.queuedBytes());
         assertEquals(initialGraph, OpenZLProtobuf.graphJson(name), "One sample cannot satisfy the configured minimum");
         OpenZLProtobuf.convert(second, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
         assertNotEquals(initialGraph, OpenZLProtobuf.graphJson(name), "Training must not silently fail and keep the initial graph");
         byte[] after = OpenZLProtobuf.convert(first, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name);
         assertArrayEquals(first, OpenZLProtobuf.convert(before, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, name));
+        assertArrayEquals(first, OpenZLProtobuf.convert(after, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, name));
+        var trained = OpenZLProtobuf.automaticTrainingStatus(name);
+        assertTrue(trained.trainingComplete());
+        assertEquals(1, trained.trainingAttempts());
+        assertEquals(0, trained.queuedBytes() + trained.inFlightBytes());
+        assertEquals(0, trained.trainingFailures());
+        assertEquals(0, trained.applicationFailures());
+        OpenZLProtobuf.configureTraining(name, 0);
+        assertEquals(initialGraph, OpenZLProtobuf.graphJson(name));
+        assertFalse(OpenZLProtobuf.automaticTrainingStatus(name).trainingComplete());
+        assertArrayEquals(before, OpenZLProtobuf.convert(first, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.ZL, name));
+        // Frames produced with the old trained graph remain readable.
         assertArrayEquals(first, OpenZLProtobuf.convert(after, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, name));
     }
 
@@ -74,7 +93,6 @@ class TestOpenZL03ProtobufTraining {
         assertTrue(failure.getMessage().contains("24"));
         assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.configureTraining(descriptor, 25));
         OpenZLProtobuf.configureTraining(name, 24);
-        OpenZLProtobuf.configureTraining(name, 0);
         String initialGraph = OpenZLProtobuf.graphJson(name);
 
         int corpusSize = 0;
@@ -89,6 +107,82 @@ class TestOpenZL03ProtobufTraining {
         }
         assertTrue(corpusSize < 64 * 1024);
         assertNotEquals(initialGraph, OpenZLProtobuf.graphJson(name), "The bounded queue must still produce a fit");
+    }
+
+    @Test
+    void pureAndUntrainedConversionsDoNotCollectAndZeroReleasesQueuedSamples() throws Exception {
+        var descriptor = schema("AutomaticTrainingOptOut");
+        String name = descriptor.getFullName();
+        byte[] payload = sample(descriptor, 0);
+        var direct = ByteBuffer.allocateDirect(payload.length).put(payload).flip();
+        var output = ByteBuffer.allocateDirect(payload.length * 4);
+        OpenZLProtobuf.configureTraining(descriptor, 4);
+        var proto = OpenZLProtobuf.Protocol.PROTO;
+        var json = OpenZLProtobuf.Protocol.JSON;
+        var zl = OpenZLProtobuf.Protocol.ZL;
+        for (int i = 0; i < 5; i++) {
+            assertArrayEquals(payload, OpenZLProtobuf.convert(payload, proto, proto, descriptor));
+            assertTrue(OpenZLProtobuf.convert(payload, proto, json, descriptor).length > 0);
+            assertArrayEquals(payload, OpenZLProtobuf.convert(direct, payload.length, proto, proto, descriptor));
+            assertTrue(OpenZLProtobuf.convert(direct, payload.length, proto, json, descriptor).length > 0);
+            assertEquals(payload.length, OpenZLProtobuf.convertInto(direct, payload.length, proto, proto, output.clear(), descriptor));
+            assertTrue(OpenZLProtobuf.convertInto(direct, payload.length, proto, json, output.clear(), descriptor) > 0);
+            byte[] frame = OpenZLProtobuf.convertUntrained(payload, proto, zl, name);
+            assertArrayEquals(payload, OpenZLProtobuf.convert(frame, zl, proto, descriptor));
+        }
+        var status = OpenZLProtobuf.automaticTrainingStatus(name);
+        assertEquals(0, status.queuedSamples());
+        assertEquals(0, status.queuedBytes());
+        assertEquals(0, status.trainingAttempts());
+        OpenZLProtobuf.convert(payload, proto, zl, descriptor);
+        OpenZLProtobuf.convert(direct, payload.length, proto, zl, descriptor);
+        assertEquals(2, OpenZLProtobuf.automaticTrainingStatus(name).queuedSamples());
+        assertTrue(OpenZLProtobuf.convertInto(direct, payload.length, proto, zl, output.clear(), descriptor) > 0);
+        assertEquals(3L * payload.length, OpenZLProtobuf.automaticTrainingStatus(name).queuedBytes());
+        OpenZLProtobuf.configureTraining(descriptor, 0);
+        assertEquals(0, OpenZLProtobuf.automaticTrainingStatus(name).minimumSamples());
+        assertEquals(0, OpenZLProtobuf.automaticTrainingStatus(name).queuedBytes());
+        for (int i = 0; i < 5; i++) OpenZLProtobuf.convert(payload, proto, zl, name);
+        assertEquals(0, OpenZLProtobuf.automaticTrainingStatus(name).trainingAttempts());
+        assertEquals(0, OpenZLProtobuf.automaticTrainingStatus(name).queuedSamples());
+        assertThrows(IllegalArgumentException.class, () -> OpenZLProtobuf.configureTraining(name, -1));
+    }
+
+    @Test
+    void disablingDuringTrainingPreventsAnOldBatchFromPublishing() throws Exception {
+        var descriptor = schema("AutomaticTrainingReconfiguration");
+        String name = descriptor.getFullName();
+        byte[] payload = sample(descriptor, 0, 1_000_000);
+        var proto = OpenZLProtobuf.Protocol.PROTO;
+        var zl = OpenZLProtobuf.Protocol.ZL;
+        String defaultGraph = OpenZLProtobuf.graphJson(name);
+        OpenZLProtobuf.configureTraining(name, 1);
+        var executor = Executors.newSingleThreadExecutor();
+        try {
+            var conversion = executor.submit(() -> OpenZLProtobuf.convert(payload, proto, zl, name));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+            OpenZLProtobuf.AutomaticTrainingStatus active;
+            do {
+                active = OpenZLProtobuf.automaticTrainingStatus(name);
+                if (active.inProgress()) break;
+                Thread.yield();
+            } while (!conversion.isDone() && System.nanoTime() < deadline);
+            assertTrue(active.inProgress(), "Expected to observe the synchronous training batch");
+            assertEquals(payload.length, active.inFlightBytes());
+            OpenZLProtobuf.configureTraining(name, 0);
+            assertEquals(0, OpenZLProtobuf.automaticTrainingStatus(name).queuedBytes());
+            OpenZLProtobuf.configureTraining(name, 3);
+            byte[] encoded = conversion.get(30, TimeUnit.SECONDS);
+            var status = OpenZLProtobuf.automaticTrainingStatus(name);
+            assertEquals(1, status.discardedAttempts());
+            assertFalse(status.trainingComplete());
+            assertEquals(0, status.inFlightBytes());
+            assertEquals(defaultGraph, OpenZLProtobuf.graphJson(name));
+            assertArrayEquals(payload, OpenZLProtobuf.convert(encoded, zl, proto, name));
+        } finally {
+            OpenZLProtobuf.configureTraining(name, 0);
+            executor.shutdownNow();
+        }
     }
 
     @Test

@@ -85,6 +85,35 @@ preserves the original wire bytes. For lossless forwarding across schema revisio
 compress the original byte array with `OpenZLCompressor` until both peers agree
 on the schema. This does not impose a new constraint on raw-byte compression.
 
+## Automatic Protobuf training
+
+By default, generic Protobuf-to-OpenZL conversion without an explicit graph
+collects four eligible samples. It synchronously invokes the native trainer on
+the caller that completes the batch. The trainer has a one-second setting,
+which does not bound request latency. The raw sample corpus is limited to 24 MiB
+per type and can remain incomplete for the process lifetime. Native training
+working memory is additional. Per-thread generic message, serializer and
+deserializer caches also grow with the number of encountered message types.
+Pure format conversions and explicit graph conversions do not collect samples.
+
+Use `OpenZLProtobuf.convertUntrained(...)` for a conversion without automatic
+collection or an automatically trained graph. `configureTraining(messageType, 0)`
+disables training across threads for that type, releases queued samples and
+removes its automatically trained graph. A training attempt already running
+must return before it releases the raw corpus, and its result is discarded.
+A positive minimum in 1..24 re-enables training. `automaticTrainingStatus(messageType)`
+reports queued and in-flight sample counts and bytes, graph publication, lifetime
+training attempts, failures, discarded attempts, graph application failures,
+and the most recent failure category. Default conversion can retry training
+on a fresh batch after a failure.
+
+Structured Protobuf encoding, decoding and graph training reject schemas with
+colliding scalar field path tags. The collision diagnostic identifies both
+paths. Use another representation for those schemas. A layout mismatch when
+opening decoded streams is reported as `OpenZLLayoutMismatchException`, an
+`IllegalStateException` subtype, which distinguishes alternate stream layouts
+from ordinary frame corruption and reconstruction failures.
+
 ## Protobuf dictionary candidates
 
 Given your registered schema descriptor and protobuf-wire sample arrays:

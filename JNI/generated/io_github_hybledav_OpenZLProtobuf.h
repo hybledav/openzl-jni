@@ -105,6 +105,14 @@ JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_configureTrainingN
 
 /*
  * Class:     io_github_hybledav_OpenZLProtobuf
+ * Method:    automaticTrainingStatusNative
+ * Signature: (Ljava/lang/String;)[J
+ */
+JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_automaticTrainingStatusNative
+  (JNIEnv *, jclass, jstring);
+
+/*
+ * Class:     io_github_hybledav_OpenZLProtobuf
  * Method:    registerSchemaNative
  * Signature: ([B)V
  */

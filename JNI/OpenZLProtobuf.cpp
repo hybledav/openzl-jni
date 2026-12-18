@@ -497,7 +497,7 @@ std::string serialiseMessage(
         JNIEnv* env,
         Protocol protocol,
         const google::protobuf::Message& message,
-        openzl::protobuf::ProtoSerializer& serializer)
+        openzl::protobuf::ProtoSerializer* serializer)
 {
     switch (protocol) {
     case Protocol::Proto: {
@@ -508,7 +508,8 @@ std::string serialiseMessage(
         return out;
     }
     case Protocol::Zl:
-        return serializer.serialize(message);
+        if (!serializer) throw std::logic_error("Missing serializer for OpenZL output");
+        return serializer->serialize(message);
     case Protocol::Json: {
         std::string json;
         auto status = google::protobuf::util::MessageToJsonString(message, &json);
@@ -522,18 +523,23 @@ std::string serialiseMessage(
     return {};
 }
 
+void tuneSerializer(openzl::protobuf::ProtoSerializer& serializer)
+{
+    if (auto* compressor = serializer.getCompressor()) {
+        if (compressor->getParameter(openzl::CParam::FormatVersion) == 0) {
+            compressor->setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
+        }
+        compressor->setParameter(openzl::CParam::CompressionLevel, 1);
+        compressor->setParameter(openzl::CParam::MinStreamSize, 0);
+    }
+}
+
 void configureSerializer(openzl::protobuf::ProtoSerializer& serializer)
 {
     try {
-        if (auto* compressor = serializer.getCompressor()) {
-            if (compressor->getParameter(openzl::CParam::FormatVersion) == 0) {
-                compressor->setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
-            }
-            compressor->setParameter(openzl::CParam::CompressionLevel, 1);
-            compressor->setParameter(openzl::CParam::MinStreamSize, 0);
-        }
+        tuneSerializer(serializer);
     } catch (...) {
-        // Silently ignore tuning failures; conversion will fall back to defaults.
+        // Ordinary conversion can fall back to upstream tuning defaults.
     }
 }
 
@@ -543,12 +549,25 @@ constexpr size_t kMinTrainingSampleBytes      = 1 << 10;   // 1 KiB
 constexpr size_t kMaxTrainingCorpusBytes      = kMaxTrainingSamples * (1 << 20); // 24 MiB per type
 
 struct SerializerCacheEntry {
-    openzl::protobuf::ProtoSerializer serializer;
+    std::unique_ptr<openzl::protobuf::ProtoSerializer> serializer;
     size_t appliedGeneration = 0;
+    bool usingTrainedGraph = false;
 
-    SerializerCacheEntry()
+    openzl::protobuf::ProtoSerializer& getSerializer()
     {
-        configureSerializer(serializer);
+        if (!serializer) {
+            serializer = std::make_unique<openzl::protobuf::ProtoSerializer>();
+            configureSerializer(*serializer);
+        }
+        return *serializer;
+    }
+
+    void discardTrainedGraph()
+    {
+        if (usingTrainedGraph) {
+            serializer.reset();
+            usingTrainedGraph = false;
+        }
     }
 };
 
@@ -566,15 +585,32 @@ struct ExplicitProtoSerializer {
 
 class CompressorTrainingRegistry {
 public:
+    enum class Failure : int { None, NoGraph, TrainingException, ApplicationException };
+
     struct State {
         std::mutex mutex;
-        bool trainingComplete        = false;
-        bool trainingInProgress      = false;
-        size_t generation            = 0;
+        bool trainingComplete = false;
+        bool trainingInProgress = false;
+        size_t generation = 0; // Graph selection generation, including explicit disable.
+        size_t configurationRevision = 0; // Invalidates an in-flight batch on reconfiguration.
         std::vector<std::string> samples;
         std::string serialized;
-        size_t minSamples             = kMinTrainingSamples;
+        size_t minSamples = kMinTrainingSamples;
+        size_t inFlightSamples = 0;
+        size_t inFlightBytes = 0;
+        size_t trainingAttempts = 0;
+        size_t trainingFailures = 0;
+        size_t discardedAttempts = 0;
+        size_t applicationFailures = 0;
+        Failure lastFailure = Failure::None;
     };
+
+    static size_t corpusSize(const std::vector<std::string>& samples)
+    {
+        size_t bytes = 0;
+        for (const auto& sample : samples) bytes += sample.size();
+        return bytes;
+    }
 
     static CompressorTrainingRegistry& instance()
     {
@@ -1017,11 +1053,6 @@ std::shared_ptr<openzl::protobuf::ProtoSerializer> serializerForExplicitCompress
     return { explicitSerializer, &explicitSerializer->serializer };
 }
 
-openzl::protobuf::ProtoSerializer& serializerForType(const std::string& type)
-{
-    return serializerEntryForType(type).serializer;
-}
-
 openzl::protobuf::ProtoDeserializer& deserializerForType(const std::string& type)
 {
     thread_local std::unordered_map<std::string, std::unique_ptr<openzl::protobuf::ProtoDeserializer>> cache;
@@ -1036,32 +1067,40 @@ void applyTrainedCompressor(
         const std::string& typeName,
         SerializerCacheEntry& entry)
 {
-    auto& registryState = CompressorTrainingRegistry::instance().state(typeName);
+    auto& state = CompressorTrainingRegistry::instance().state(typeName);
     std::string serialized;
     size_t generation = 0;
-    {
-        std::lock_guard<std::mutex> lock(registryState.mutex);
-        if (!registryState.trainingComplete) {
-            return;
-        }
-        if (registryState.serialized.empty()) {
-            return;
-        }
-        if (registryState.generation <= entry.appliedGeneration) {
-            return;
-        }
-        serialized = registryState.serialized;
-        generation = registryState.generation;
-    }
-
     try {
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            generation = state.generation;
+            if (generation == entry.appliedGeneration) return;
+            // Never use a graph from a previous selection after disabling or
+            // publishing a replacement, even if the new graph cannot be applied.
+            entry.discardTrainedGraph();
+            if (state.serialized.empty()) {
+                entry.appliedGeneration = generation;
+                return;
+            }
+            serialized = state.serialized;
+        }
         openzl::Compressor trained;
         trained.deserialize(serialized);
-        entry.serializer.setCompressor(std::move(trained));
-        configureSerializer(entry.serializer);
-        entry.appliedGeneration = generation;
+        auto replacement = std::make_unique<openzl::protobuf::ProtoSerializer>();
+        replacement->setCompressor(std::move(trained));
+        tuneSerializer(*replacement);
+        {
+            std::lock_guard<std::mutex> lock(state.mutex);
+            if (state.generation != generation) return;
+            entry.serializer = std::move(replacement);
+            entry.usingTrainedGraph = true;
+            entry.appliedGeneration = generation;
+        }
     } catch (...) {
-        // Ignore failures when applying trained state; we will keep the existing compressor.
+        std::lock_guard<std::mutex> lock(state.mutex);
+        ++state.applicationFailures;
+        state.lastFailure = CompressorTrainingRegistry::Failure::ApplicationException;
+        // The default serializer remains available. Another conversion may retry.
     }
 }
 
@@ -1072,77 +1111,72 @@ void maybeAugmentTraining(
         size_t payloadLength,
         SerializerCacheEntry& entry)
 {
-    if (inputProtocol != Protocol::Proto) {
-        return;
-    }
-    if (payloadPtr == nullptr || payloadLength < kMinTrainingSampleBytes) {
-        return;
-    }
+    if (inputProtocol != Protocol::Proto) return;
+    if (payloadPtr == nullptr || payloadLength < kMinTrainingSampleBytes) return;
 
-    auto& registryState = CompressorTrainingRegistry::instance().state(typeName);
+    auto& state = CompressorTrainingRegistry::instance().state(typeName);
+    using TrainingFailure = CompressorTrainingRegistry::Failure;
     std::vector<std::string> samplesToTrain;
-    size_t minSamplesForTraining = kMinTrainingSamples;
-    bool shouldApplyExisting = false;
+    size_t minSamplesForTraining = 0;
+    size_t configurationRevision = 0;
+    bool graphSelectionChanged = false;
     {
-        std::lock_guard<std::mutex> lock(registryState.mutex);
-        minSamplesForTraining = registryState.minSamples;
-        if (registryState.trainingComplete) {
-            shouldApplyExisting =
-                    !registryState.serialized.empty()
-                    && registryState.generation > entry.appliedGeneration;
-        } else if (!registryState.trainingInProgress) {
-            // Each sample can use at most its share of the raw corpus budget,
-            // so the minimum count can fit without prematurely draining the queue.
-            if (registryState.samples.size() < minSamplesForTraining
+        std::lock_guard<std::mutex> lock(state.mutex);
+        graphSelectionChanged = state.generation != entry.appliedGeneration;
+        minSamplesForTraining = state.minSamples;
+        if (minSamplesForTraining != 0 && !state.trainingComplete && !state.trainingInProgress) {
+            // Each sample must fit its share of the raw corpus budget so the
+            // configured minimum remains reachable without unbounded retention.
+            if (state.samples.size() < minSamplesForTraining
                     && payloadLength <= kMaxTrainingCorpusBytes / minSamplesForTraining) {
-                registryState.samples.emplace_back(
-                        static_cast<const char*>(payloadPtr),
-                        payloadLength);
+                state.samples.emplace_back(static_cast<const char*>(payloadPtr), payloadLength);
             }
-            if (registryState.samples.size() >= minSamplesForTraining) {
-                registryState.trainingInProgress = true;
-                samplesToTrain = std::move(registryState.samples);
-                registryState.samples.clear();
+            if (state.samples.size() >= minSamplesForTraining) {
+                configurationRevision = state.configurationRevision;
+                state.trainingInProgress = true;
+                state.inFlightSamples = state.samples.size();
+                state.inFlightBytes = CompressorTrainingRegistry::corpusSize(state.samples);
+                ++state.trainingAttempts;
+                samplesToTrain.swap(state.samples);
             }
         }
     }
-
-    if (shouldApplyExisting) {
-        applyTrainedCompressor(typeName, entry);
-        return;
-    }
-
     if (samplesToTrain.empty()) {
+        // Recheck the selection in case another caller finished training or
+        // disabled it since the serializer was initially chosen.
+        if (graphSelectionChanged) applyTrainedCompressor(typeName, entry);
         return;
     }
 
     std::string serialized;
+    TrainingFailure failure = TrainingFailure::None;
     try {
         serialized = trainCompressorFromSamples(typeName, samplesToTrain, minSamplesForTraining);
+        if (serialized.empty()) failure = TrainingFailure::NoGraph;
     } catch (...) {
-        serialized.clear();
+        failure = TrainingFailure::TrainingException;
     }
-    // Release the raw samples before another caller can start collecting a retry.
+    // Release retained raw samples before another caller can collect a batch.
     samplesToTrain.clear();
-
-    bool publish = false;
     {
-        std::lock_guard<std::mutex> lock(registryState.mutex);
-        registryState.trainingInProgress = false;
-        if (!serialized.empty()) {
-            registryState.serialized       = std::move(serialized);
-            registryState.trainingComplete = true;
-            ++registryState.generation;
-            publish = true;
-        } else {
-            // Training failed: gather a fresh batch for the next attempt.
-            registryState.trainingComplete = false;
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.trainingInProgress = false;
+        state.inFlightSamples = 0;
+        state.inFlightBytes = 0;
+        if (failure != TrainingFailure::None) {
+            ++state.trainingFailures;
+            state.lastFailure = failure;
+        }
+        if (configurationRevision != state.configurationRevision) {
+            // A disabled or reconfigured type cannot publish an old batch.
+            ++state.discardedAttempts;
+        } else if (failure == TrainingFailure::None) {
+            state.serialized = std::move(serialized);
+            state.trainingComplete = true;
+            ++state.generation;
         }
     }
-
-    if (publish) {
-        applyTrainedCompressor(typeName, entry);
-    }
+    applyTrainedCompressor(typeName, entry);
 }
 
 
@@ -1492,9 +1526,9 @@ jbyteArray convertPayload(JNIEnv* env,
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return nullptr;
             }
-        } else {
+        } else if (outProto == Protocol::Zl) {
             serializerEntry = &serializerEntryForType(typeName);
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
         google::protobuf::Message& message = reusableMessage(typeName);
@@ -1539,10 +1573,10 @@ jbyteArray convertPayload(JNIEnv* env,
                     payloadLength,
                     *serializerEntry);
             // Training may have swapped the compressor; refresh pointer for clarity.
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
-        std::string result = serialiseMessage(env, outProto, message, *serializerPtr);
+        std::string result = serialiseMessage(env, outProto, message, serializerPtr);
         if (env->ExceptionCheck()) {
             return nullptr;
         }
@@ -1628,7 +1662,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         if (out != Protocol::Proto && !requireRepresentableFields(env, message,
                 in == Protocol::Proto ? std::string_view(inputBytes) : std::string_view{},
                 out == Protocol::Json)) return nullptr;
-        const auto result = serialiseMessage(env, out, message, context.serializer);
+        const auto result = serialiseMessage(env, out, message, &context.serializer);
         if (env->ExceptionCheck()) return nullptr;
         return makeByteArray(env, result);
     } catch (const std::exception& ex) {
@@ -1688,27 +1722,61 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_configu
         jstring messageType,
         jint minSamples) try
 {
-    if (minSamples <= 0) {
-        return;
-    }
-    if (static_cast<size_t>(minSamples) > kMaxTrainingSamples) {
-        throwIllegalArgument(env, "Automatic protobuf training supports at most "
+    if (minSamples < 0 || static_cast<size_t>(minSamples) > kMaxTrainingSamples) {
+        throwIllegalArgument(env, "Automatic protobuf training supports 0.."
                 + std::to_string(kMaxTrainingSamples) + " samples");
         return;
     }
     std::string typeName = requireMessageType(env, messageType);
-    if (env->ExceptionCheck()) {
-        return;
-    }
+    if (env->ExceptionCheck()) return;
     auto& state = CompressorTrainingRegistry::instance().state(typeName);
     std::lock_guard<std::mutex> lock(state.mutex);
+    if (state.minSamples == static_cast<size_t>(minSamples)) return;
     state.minSamples = static_cast<size_t>(minSamples);
+    ++state.configurationRevision;
+    if (minSamples == 0) {
+        state.samples.clear();
+        std::string{}.swap(state.serialized);
+        state.trainingComplete = false;
+        ++state.generation;
+        return;
+    }
     const size_t maxSampleBytes = kMaxTrainingCorpusBytes / state.minSamples;
     state.samples.erase(std::remove_if(state.samples.begin(), state.samples.end(), [maxSampleBytes](const auto& sample) {
         return sample.size() > maxSampleBytes;
     }), state.samples.end());
 } catch (...) {
     translateOpenZLException(env, "configureTraining");
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_automaticTrainingStatusNative(
+        JNIEnv* env, jclass, jstring messageType) try
+{
+    const auto typeName = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) return nullptr;
+    auto& state = CompressorTrainingRegistry::instance().state(typeName);
+    jlong values[11];
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        values[0] = static_cast<jlong>(state.minSamples);
+        values[1] = static_cast<jlong>(state.samples.size());
+        values[2] = static_cast<jlong>(CompressorTrainingRegistry::corpusSize(state.samples));
+        values[3] = static_cast<jlong>(state.inFlightSamples);
+        values[4] = static_cast<jlong>(state.inFlightBytes);
+        values[5] = state.trainingComplete;
+        values[6] = static_cast<jlong>(state.trainingAttempts);
+        values[7] = static_cast<jlong>(state.trainingFailures);
+        values[8] = static_cast<jlong>(state.discardedAttempts);
+        values[9] = static_cast<jlong>(state.applicationFailures);
+        values[10] = static_cast<jlong>(state.lastFailure);
+    }
+    auto result = env->NewLongArray(11);
+    if (result == nullptr) return nullptr;
+    env->SetLongArrayRegion(result, 0, 11, values);
+    return env->ExceptionCheck() ? nullptr : result;
+} catch (...) {
+    translateOpenZLException(env, "automaticTrainingStatus");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertDirectNative(
@@ -1756,9 +1824,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return nullptr;
             }
-        } else {
+        } else if (outProto == Protocol::Zl) {
             serializerEntry = &serializerEntryForType(typeName);
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
         google::protobuf::Message& message = reusableMessage(typeName);
@@ -1782,10 +1850,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
                     payloadPtr,
                     static_cast<size_t>(length),
                     *serializerEntry);
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
-        std::string result = serialiseMessage(env, outProto, message, *serializerPtr);
+        std::string result = serialiseMessage(env, outProto, message, serializerPtr);
         if (env->ExceptionCheck()) {
             return nullptr;
         }
@@ -2394,9 +2462,9 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
             if (env->ExceptionCheck() || serializerPtr == nullptr) {
                 return 0;
             }
-        } else {
+        } else if (outProto == Protocol::Zl) {
             serializerEntry = &serializerEntryForType(typeName);
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
         google::protobuf::Message& message = reusableMessage(typeName);
@@ -2423,14 +2491,14 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
                     payloadPtr,
                     static_cast<size_t>(length),
                     *serializerEntry);
-            serializerPtr = &serializerEntry->serializer;
+            serializerPtr = &serializerEntry->getSerializer();
         }
 
         auto serializeStart = std::chrono::steady_clock::now();
         // Copy via native storage first so overlapping input/output views are safe.
         std::string result = outProto == Protocol::Proto
                 ? std::string(payloadPtr, static_cast<size_t>(length))
-                : serialiseMessage(env, outProto, message, *serializerPtr);
+                : serialiseMessage(env, outProto, message, serializerPtr);
         if (env->ExceptionCheck()) {
             return 0;
         }
@@ -2716,7 +2784,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_grap
     }
     try {
         SerializerCacheEntry& entry = serializerEntryForType(typeName);
-        openzl::Compressor* compressor = entry.serializer.getCompressor();
+        openzl::Compressor* compressor = entry.getSerializer().getCompressor();
         if (compressor == nullptr) {
             throwIllegalState(env, "No compressor available for graph export");
             return nullptr;
@@ -2803,7 +2871,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_grap
     }
     try {
         SerializerCacheEntry& entry = serializerEntryForType(typeName);
-        openzl::Compressor* compressor = entry.serializer.getCompressor();
+        openzl::Compressor* compressor = entry.getSerializer().getCompressor();
         if (compressor == nullptr) {
             throwIllegalState(env, "No compressor available for graph detail export");
             return nullptr;
