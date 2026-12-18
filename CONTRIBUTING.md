@@ -78,10 +78,13 @@ upstream OpenZL source. Start the release number at 1 for each upstream version
 and increment it for subsequent JNI releases against that version.
 
 Use the version’s release branch for CI previews. These artifacts keep native
-debug symbols. When ready to stage a release, run the CI workflow manually on
-the approved release commit with `stage_release` enabled. CI checks the release
-number against Maven Central, strips and tests copies of the native libraries,
-then signs and stages the packages for approval in Sonatype.
+debug symbols. When ready to stage a release, point the matching release branch
+at the approved commit and run the CI workflow manually from that branch with
+`stage_release` enabled. CI checks the release number against Maven Central,
+strips and tests copies of the native libraries, and records the tested Java
+class and native resource digests. The release assembly checks those digests
+against the final JARs before staging the signed packages for approval in
+Sonatype.
 
 After Maven Central serves the new package, update the public changelog, Maven
 examples, and documentation against the published API. Update the published

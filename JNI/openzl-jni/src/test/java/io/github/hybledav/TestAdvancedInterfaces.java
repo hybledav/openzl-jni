@@ -237,6 +237,10 @@ class TestAdvancedInterfaces {
             assertEquals(warning,warnings[0].nativeContext());
             assertEquals(0,c.getCompressionWarnings().length);
             assertEquals(0,c.getDecompressionWarnings().length);
+            assertThrows(NullPointerException.class, () -> c.compress((byte[]) null));
+            assertEquals(0,c.getCompressionWarnings().length);
+            assertThrows(NullPointerException.class, () -> c.compressInts(null));
+            assertEquals(0,c.getCompressionWarnings().length);
             assertThrows(OpenZLException.class,()->c.compressInputs(TypedInput.serial(payload())));
             for(byte[] bad:new byte[][]{new byte[0],new byte[]{1,2,3},Arrays.copyOf(frame,frame.length/2)}) {
                 OpenZLException e=assertThrows(OpenZLException.class,()->c.decompressOutputs(bad));
@@ -250,6 +254,8 @@ class TestAdvancedInterfaces {
         try (OpenZLCompressor fresh = new OpenZLCompressor()) {
             assertEquals(0, fresh.getCompressionWarnings().length);
             assertEquals(0, fresh.getDecompressionWarnings().length);
+            assertThrows(NullPointerException.class, () -> fresh.compress((byte[]) null));
+            assertEquals(0, fresh.getCompressionWarnings().length);
         }
     }
     @Test void checksumSettingsDetectCorruptionAndResetAndPoolRestoreChecks() {

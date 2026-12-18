@@ -221,6 +221,14 @@ JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_configureProfile
 
 /*
  * Class:     io_github_hybledav_OpenZLCompressor
+ * Method:    getEffectiveFormatVersionNative
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getEffectiveFormatVersionNative
+  (JNIEnv *, jobject);
+
+/*
+ * Class:     io_github_hybledav_OpenZLCompressor
  * Method:    compressIntsNative
  * Signature: ([I)[B
  */
@@ -306,6 +314,14 @@ JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLCompressor_describeFr
  */
 JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDataArenaNative
   (JNIEnv *, jobject, jint);
+
+/*
+ * Class:     io_github_hybledav_OpenZLCompressor
+ * Method:    getDataArenaNative
+ * Signature: ()I
+ */
+JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getDataArenaNative
+  (JNIEnv *, jobject);
 
 /*
  * Class:     io_github_hybledav_OpenZLCompressor

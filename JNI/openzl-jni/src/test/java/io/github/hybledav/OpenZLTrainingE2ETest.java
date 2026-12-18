@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import java.util.ArrayList;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -36,20 +37,27 @@ class OpenZLTrainingE2ETest {
         assertFalse(trained == null || trained.length == 0, "training must yield compressors");
 
         DynamicMessage validationMessage = sample(descriptor, sensorId, readings, 99);
-        byte[] baseline = OpenZLProtobuf.convert(
-                validationMessage.toByteArray(),
+        byte[] validationWire = validationMessage.toByteArray();
+        byte[] baseline = OpenZLProtobuf.convertUntrained(
+                validationWire,
                 OpenZLProtobuf.Protocol.PROTO,
                 OpenZLProtobuf.Protocol.ZL,
-                descriptor);
+                descriptor.getFullName());
+        assertEquals(validationMessage, DynamicMessage.parseFrom(descriptor, OpenZLProtobuf.convert(
+                baseline, OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, descriptor)));
 
-        int bestSize = baseline.length;
+        int bestSize = Integer.MAX_VALUE;
         for (byte[] candidate : trained) {
             byte[] encoded = OpenZLProtobuf.convert(
-                    validationMessage.toByteArray(),
+                    validationWire,
                     OpenZLProtobuf.Protocol.PROTO,
                     OpenZLProtobuf.Protocol.ZL,
                     candidate,
                     descriptor);
+            byte[] decoded = OpenZLProtobuf.convert(encoded, OpenZLProtobuf.Protocol.ZL,
+                    OpenZLProtobuf.Protocol.PROTO, descriptor);
+            assertEquals(validationMessage, DynamicMessage.parseFrom(descriptor, decoded),
+                    "Every candidate must reconstruct the held-out message");
             bestSize = Math.min(bestSize, encoded.length);
         }
 
@@ -58,7 +66,7 @@ class OpenZLTrainingE2ETest {
                 baseline.length,
                 bestSize);
 
-        // Trained compressors should beat or match the stock serializer; we expect a visible drop.
+        // Compare only candidates that successfully reconstructed the held-out message.
         assertTrue(bestSize < baseline.length, "trained compressor should reduce payload size");
     }
 

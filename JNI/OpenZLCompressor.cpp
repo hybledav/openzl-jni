@@ -354,15 +354,9 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
             loader->loadFatBundle(bundle);
         }
         const auto graph = compressor.getStartingGraph();
-        openzl::unwrap(ZL_CCtx_resetParameters(state->cctx));
-        openzl::unwrap(ZL_DCtx_resetParameters(state->dctx));
-        state->compressor = std::move(compressor);
-        state->startingGraph = graph;
-        // The decoding context borrows this pointer, including if reset() fails.
-        ZL_DCtx_refDictLoader(state->dctx, loader
-                ? ZL_FatBundleDictLoader_getDictLoader(loader->get()) : nullptr);
-        state->dictionaryLoader = std::move(loader);
-        state->reset();
+        state->replaceConfiguration(std::move(compressor), graph, std::move(loader));
+    } catch (const std::bad_alloc&) {
+        throw;
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
@@ -456,6 +450,20 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getPa
     return state->compressor.getParameter(static_cast<openzl::CParam>(param));
 } catch (...) {
     translateOpenZLException(env, "getParameter");
+    return 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getEffectiveFormatVersionNative(
+        JNIEnv* env, jobject obj) try
+{
+    auto* state = getState(env, obj);
+    if (!ensureState(state, "getFormatVersion")) return 0;
+    const int contextVersion = ZL_CCtx_getParameter(state->cctx, ZL_CParam_formatVersion);
+    if (contextVersion != 0) return contextVersion;
+    const int compressorVersion = state->compressor.getParameter(openzl::CParam::FormatVersion);
+    return compressorVersion != 0 ? compressorVersion : ZL_getDefaultEncodingVersion();
+} catch (...) {
+    translateOpenZLException(env, "getFormatVersion");
     return 0;
 }
 
@@ -671,7 +679,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDa
         return;
     }
 
-    if (arenaOrdinal < 0) {
+    if (arenaOrdinal < 0 || arenaOrdinal > 1) {
         throwNew(env, JniRefs().illegalArgumentException, "arenaOrdinal");
         return;
     }
@@ -689,8 +697,20 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDa
         throwIllegalState(env, message);
         return;
     }
+    state->usesStackArena = (type == ZL_DataArenaType_stack);
 } catch (...) {
     translateOpenZLException(env, "setDataArena");
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getDataArenaNative(
+        JNIEnv* env, jobject obj) try
+{
+    auto* state = getState(env, obj);
+    if (!ensureState(state, "getDataArena")) return 0;
+    return state->usesStackArena ? 1 : 0;
+} catch (...) {
+    translateOpenZLException(env, "getDataArena");
+    return 0;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_listProfilesNative(JNIEnv* env,

@@ -56,7 +56,6 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
     if (!ensureState(state, "compressInto")) {
         return -1;
     }
-    state->compressionWarningsVisible = true;
     if (!checkArrayRange(env, src, srcOff, srcLen, "src") || !checkArrayRange(env, dst, dstOff, dstLen, "dst")) {
         return -1;
     }
@@ -72,11 +71,13 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
         return -1;
     }
 
+    state->compressionWarningsVisible = false;
     const ZL_Report result = ZL_CCtx_compress(state->cctx,
             destination.get() + dstOff,
             static_cast<size_t>(dstLen),
             source.get() + srcOff,
             static_cast<size_t>(srcLen));
+    state->compressionWarningsVisible = !ZL_isError(result);
     if (ZL_isError(result)) {
         logCompressionFailure(state, result);
         return -1;
@@ -94,7 +95,6 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     if (!ensureState(state, "compress")) {
         return nullptr;
     }
-    state->compressionWarningsVisible = true;
 
     if (input == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "input is null");
@@ -111,7 +111,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
             throwArrayAllocationError(env);
             return nullptr;
         }
+        state->compressionWarningsVisible = false;
         result = ZL_CCtx_compress(state->cctx, scratch.data(), bound, source.get(), len);
+        state->compressionWarningsVisible = !ZL_isError(result);
     }
 
     if (ZL_isError(result)) {
@@ -132,7 +134,6 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     if (!ensureState(state, "decompress")) {
         return nullptr;
     }
-    state->decompressionWarningsVisible = true;
 
     if (input == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "input is null");
@@ -160,7 +161,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
         outCap = ZL_RES_value(sizeReport);
         checkedJavaArraySize(outCap);
         scratch = state->outputScratch.acquire(outCap);
+        state->decompressionWarningsVisible = false;
         result = ZL_DCtx_decompress(state->dctx, scratch.data(), outCap, source.get(), static_cast<size_t>(len));
+        state->decompressionWarningsVisible = !ZL_isError(result);
     }
 
     if (ZL_isError(result)) {
@@ -194,7 +197,6 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
     if (!ensureState(state, "decompressInto")) {
         return -1;
     }
-    state->decompressionWarningsVisible = true;
     if (!checkArrayRange(env, src, srcOff, srcLen, "src") || !checkArrayRange(env, dst, dstOff, dstLen, "dst")) {
         return -1;
     }
@@ -210,11 +212,13 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
         return -1;
     }
 
+    state->decompressionWarningsVisible = false;
     const ZL_Report result = ZL_DCtx_decompress(state->dctx,
             destination.get() + dstOff,
             static_cast<size_t>(dstLen),
             source.get() + srcOff,
             static_cast<size_t>(srcLen));
+    state->decompressionWarningsVisible = !ZL_isError(result);
     if (ZL_isError(result)) {
         logDecompressionFailure(result, srcLen, static_cast<size_t>(dstLen));
         return -1;

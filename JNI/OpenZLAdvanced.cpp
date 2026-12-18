@@ -151,8 +151,9 @@ jbyteArray compressInputs(JNIEnv* env, jobject self, jobjectArray descriptors,
                 default: throw std::invalid_argument("Unknown input type");
             }
         }
-        state->compressionWarningsVisible = true;
+        state->compressionWarningsVisible = false;
         const auto output = openzl::CCtxRef(state->cctx).compress(inputs);
+        state->compressionWarningsVisible = true;
         return byteArray(env, output.data(), output.size());
     } catch (...) { translateOpenZLException(env, "compressInputs"); return nullptr; }
 }
@@ -193,8 +194,9 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompress
                 checkedJavaArraySize(info.unwrap(ZL_FrameInfo_getNumElts(info.get(), checkedJavaArraySize(i))));
             }
         }
-        state->decompressionWarningsVisible = true;
+        state->decompressionWarningsVisible = false;
         const auto outputs = openzl::DCtxRef(state->dctx).decompress(input);
+        state->decompressionWarningsVisible = true;
         Local<jclass> cls(env, env->FindClass("io/github/hybledav/TypedOutput"));
         const auto ctor = env->GetMethodID(cls.value, "<init>", "(II[B[I)V"); checkJava(env);
         auto result = env->NewObjectArray(checkedJavaArraySize(outputs.size()), cls.value, nullptr); checkJava(env);

@@ -87,6 +87,12 @@ def main():
             phase = {"mode": mode, "passed": passed, "exit_code": code,
                      "iterations": 1 if mode in {"boundaries", "faults"} else args.count,
                      "seconds": round(time.monotonic() - started, 2), "log": str(log.resolve())}
+            for prefix in ("KNOWN_INVALID_REJECTED", "MUTATION_RESULTS",
+                           "KNOWN_INVALID_TRAINING_REJECTED", "TRAINING_MUTATION_RESULTS"):
+                match = re.search(rf"^{prefix} (.+)$", contents, re.MULTILINE)
+                if match:
+                    phase[prefix.lower()] = {key: int(value) for key, value in
+                                             re.findall(r"(\w+)=(\d+)", match.group(1))}
             summary["phases"].append(phase)
             (args.output / "results.json").write_text(json.dumps(summary, indent=2) + "\n")
             print(json.dumps(phase), flush=True)

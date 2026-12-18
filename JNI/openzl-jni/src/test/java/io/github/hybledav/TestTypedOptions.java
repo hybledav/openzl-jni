@@ -80,6 +80,7 @@ class TestTypedOptions {
                     c.setCompressionOptions(CompressionOptions.builder().compressionLevel(3).decompressionLevel(2)
                             .formatVersion(format).minStreamSize(-1).permissive(ParameterSwitch.DISABLED)
                             .compressedChecksum(setting).contentChecksum(setting).storeOnExpansion(setting).build());
+                    assertEquals(format,c.getFormatVersion());
                     for(int repeat=0;repeat<2;repeat++) {
                         byte[] frame=c.compressInputs(TypedInput.serial(data));
                         assertEquals(format,c.inspect(frame).formatVersion());
@@ -87,7 +88,17 @@ class TestTypedOptions {
                     }
                 }
             }
+            c.setFormatVersion(24);
+            assertEquals(27,c.getFormatVersion(), "context override takes precedence");
+            assertEquals(27,c.inspect(c.compressInputs(TypedInput.serial(data))).formatVersion());
+            c.setCompressionOptions(CompressionOptions.builder().formatVersion(0).build());
+            assertEquals(24,c.getFormatVersion());
+            assertEquals(24,c.inspect(c.compressInputs(TypedInput.serial(data))).formatVersion());
+            c.setFormatVersion(27);
+            c.setCompressionOptions(CompressionOptions.builder().formatVersion(24).build());
+            assertEquals(24,c.getFormatVersion());
             c.reset();
+            assertEquals(27,c.getFormatVersion());
             assertEquals(27,c.inspect(c.compressInputs(TypedInput.serial(data))).formatVersion());
         }
     }

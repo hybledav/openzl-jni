@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <type_traits>
 
 namespace {
 
@@ -77,13 +78,11 @@ NativeState::NativeState(ZL_GraphID graph)
     if (!compressionContext || !decompressionContext) {
         throw std::bad_alloc();
     }
-    cctx = compressionContext.get();
-    dctx = decompressionContext.get();
     compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
-    applyDefaultParameters();
-    configureGraph();
-    compressionContext.release();
-    decompressionContext.release();
+    applyDefaultParameters(compressionContext.get(), decompressionContext.get());
+    configureGraph(compressionContext.get(), compressor.get(), startingGraph);
+    cctx = compressionContext.release();
+    dctx = decompressionContext.release();
 }
 
 NativeState::~NativeState()
@@ -105,7 +104,7 @@ void NativeState::expectSuccess(ZL_Report report, const char* action)
     }
 }
 
-void NativeState::applyDefaultParameters()
+void NativeState::applyDefaultParameters(ZL_CCtx* cctx, ZL_DCtx* dctx)
 {
     expectSuccess(
             ZL_CCtx_setParameter(cctx, ZL_CParam_stickyParameters, 1),
@@ -115,23 +114,23 @@ void NativeState::applyDefaultParameters()
             "ZL_DCtx_setParameter(stickyParameters)");
 }
 
-void NativeState::configureGraph()
+void NativeState::configureGraph(ZL_CCtx* cctx, ZL_Compressor* compressor, ZL_GraphID graph)
 {
     expectSuccess(
-            ZL_Compressor_selectStartingGraphID(compressor.get(), startingGraph),
+            ZL_Compressor_selectStartingGraphID(compressor, graph),
             "ZL_Compressor_selectStartingGraphID");
     expectSuccess(
-            ZL_CCtx_refCompressor(cctx, compressor.get()),
+            ZL_CCtx_refCompressor(cctx, compressor),
             "ZL_CCtx_refCompressor");
     expectSuccess(
-            ZL_CCtx_selectStartingGraphID(cctx, compressor.get(), startingGraph, nullptr),
+            ZL_CCtx_selectStartingGraphID(cctx, compressor, graph, nullptr),
             "ZL_CCtx_selectStartingGraphID");
 }
 
 void NativeState::setGraph(ZL_GraphID graph)
 {
+    configureGraph(cctx, compressor.get(), graph);
     startingGraph = graph;
-    configureGraph();
 }
 
 void NativeState::reset()
@@ -140,10 +139,10 @@ void NativeState::reset()
     decompressionWarningsVisible = false;
     expectSuccess(ZL_CCtx_resetParameters(cctx), "ZL_CCtx_resetParameters");
     expectSuccess(ZL_DCtx_resetParameters(dctx), "ZL_DCtx_resetParameters");
-    applyDefaultParameters();
+    applyDefaultParameters(cctx, dctx);
     ZL_DCtx_refDictLoader(dctx, dictionaryLoader
             ? ZL_FatBundleDictLoader_getDictLoader(dictionaryLoader->get()) : nullptr);
-    configureGraph();
+    configureGraph(cctx, compressor.get(), startingGraph);
 }
 
 void NativeState::setDictionaryBundle(const std::string& bundle)
@@ -156,6 +155,44 @@ void NativeState::setDictionaryBundle(const std::string& bundle)
     ZL_DCtx_refDictLoader(dctx, loader
             ? ZL_FatBundleDictLoader_getDictLoader(loader->get()) : nullptr);
     dictionaryLoader = std::move(loader);
+}
+
+void NativeState::replaceConfiguration(openzl::Compressor&& newCompressor, ZL_GraphID graph,
+        std::unique_ptr<openzl::FatBundleDictLoader>&& newLoader)
+{
+    // Both contexts borrow the new graph and dictionary. Prepare completely
+    // separate contexts while the active ones retain their original owners.
+    std::unique_ptr<ZL_CCtx, decltype(&ZL_CCtx_free)> compressionContext(
+            ZL_CCtx_create(), ZL_CCtx_free);
+    std::unique_ptr<ZL_DCtx, decltype(&ZL_DCtx_free)> decompressionContext(
+            ZL_DCtx_create(), ZL_DCtx_free);
+    if (!compressionContext || !decompressionContext) throw std::bad_alloc();
+    applyDefaultParameters(compressionContext.get(), decompressionContext.get());
+    configureGraph(compressionContext.get(), newCompressor.get(), graph);
+    ZL_DCtx_refDictLoader(decompressionContext.get(), newLoader
+            ? ZL_FatBundleDictLoader_getDictLoader(newLoader->get()) : nullptr);
+    if (usesStackArena) {
+        expectSuccess(ZL_CCtx_setDataArena(compressionContext.get(), ZL_DataArenaType_stack),
+                "ZL_CCtx_setDataArena");
+    }
+    if (tryGraphCacheBudget != 0) {
+        expectSuccess(ZL_CCtx_setTryGraphCacheBudget(compressionContext.get(), tryGraphCacheBudget),
+                "ZL_CCtx_setTryGraphCacheBudget");
+    }
+
+    // All fallible preparation is complete. Release old borrowing contexts
+    // before replacing their owners. No allocation or other fallible operation
+    // may intervene between this point and installing the fully prepared state.
+    static_assert(std::is_nothrow_move_assignable_v<openzl::Compressor>);
+    ZL_CCtx_free(cctx);
+    ZL_DCtx_free(dctx);
+    compressor = std::move(newCompressor);
+    dictionaryLoader = std::move(newLoader);
+    cctx = compressionContext.release();
+    dctx = decompressionContext.release();
+    startingGraph = graph;
+    compressionWarningsVisible = false;
+    decompressionWarningsVisible = false;
 }
 
 bool initJniRefs(JNIEnv* env)
@@ -269,6 +306,10 @@ void recycleState(NativeState* rawState) noexcept
         state->compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
         state->compressor.setParameter(openzl::CParam::CompressionLevel, ZL_COMPRESSIONLEVEL_DEFAULT);
         state->reset();
+        if (state->usesStackArena) {
+            openzl::unwrap(ZL_CCtx_setDataArena(state->cctx, ZL_DataArenaType_heap));
+            state->usesStackArena = false;
+        }
         if (!tlsCachedState) {
             tlsCachedState = std::move(state);
         } else {

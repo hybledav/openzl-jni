@@ -1,11 +1,12 @@
 package io.github.hybledav.bench.protobuf;
 
+import com.google.protobuf.Descriptors;
 import io.github.hybledav.OpenZLProtobuf;
 import io.github.hybledav.TrainOptions;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Comparator;
+import java.util.Locale;
 import java.util.List;
 
 final class OpenZLTrainer {
@@ -13,7 +14,7 @@ final class OpenZLTrainer {
     private static final int MEASURE_ITERATIONS = 10;
     private static final int EVALUATION_SAMPLE_COUNT = 8;
     private static final String SELECTOR_MODE =
-            System.getProperty("bench.openzl.selector", "diverse").trim().toLowerCase();
+            System.getProperty("bench.openzl.selector", "diverse").trim().toLowerCase(Locale.ROOT);
     private static final double MIN_COMPETITIVE_RATIO =
             Double.parseDouble(System.getProperty("bench.openzl.min.ratio", "1.0"));
     private static final long MAX_ENCODE_MICROS =
@@ -29,102 +30,96 @@ final class OpenZLTrainer {
 
     private OpenZLTrainer() {}
 
-    static List<OpenZLTrainedCodec> trainCandidateCodecs(String messageType,
-                                                         byte[][] trainingSamples,
-                                                         TrainOptions options,
-                                                         int maxCandidates) {
+    static TrainingResult trainCandidateCodecs(Descriptors.Descriptor descriptor,
+                                                byte[][] trainingSamples,
+                                                TrainOptions options,
+                                                int maxCandidates) {
+        if (!"diverse".equals(SELECTOR_MODE) && !"thresholds".equals(SELECTOR_MODE)) {
+            throw new IllegalArgumentException("bench.openzl.selector must be diverse or thresholds");
+        }
+        if (!Double.isFinite(MIN_COMPETITIVE_RATIO) || MIN_COMPETITIVE_RATIO < 0) {
+            throw new IllegalArgumentException("bench.openzl.min.ratio must be finite and nonnegative");
+        }
+        String messageType = descriptor.getFullName();
+        long fitStart = System.nanoTime();
         byte[][] trained = OpenZLProtobuf.train(trainingSamples, OpenZLProtobuf.Protocol.PROTO, options, messageType);
+        long fitNanos = System.nanoTime() - fitStart;
         if (trained == null || trained.length == 0) {
             throw new IllegalStateException("OpenZL training returned no compressors");
         }
 
-        List<OpenZLCandidate> selected = selectByPerformance(trained, trainingSamples, messageType, maxCandidates);
+        long selectionStart = System.nanoTime();
+        byte[][] evaluationSamples = selectEvaluationSamples(trainingSamples, EVALUATION_SAMPLE_COUNT);
+        List<OpenZLCandidate> evaluated = new ArrayList<>(trained.length);
+        for (int i = 0; i < trained.length; i++) {
+            byte[] compressor = trained[i];
+            CandidateMetrics metrics = benchmarkCandidate(compressor, evaluationSamples, descriptor);
+            evaluated.add(new OpenZLCandidate("openzl-trained-" + i, compressor,
+                    metrics.encodeNanos, metrics.decodeNanos, metrics.ratio));
+        }
+
+        boolean thresholds = "thresholds".equals(SELECTOR_MODE);
+        List<OpenZLCandidate> viable = thresholds ? filterByThresholds(evaluated) : filterByMinRatio(evaluated);
+        String constraints = "configured selection constraints satisfied";
+        if (viable.isEmpty() && thresholds) {
+            viable = filterByMinRatio(evaluated);
+            constraints = "relaxed latency thresholds (minimum ratio retained)";
+        }
+        if (viable.isEmpty()) {
+            viable = evaluated;
+            constraints = thresholds ? "relaxed latency thresholds and minimum ratio" : "relaxed minimum ratio";
+        }
+        List<OpenZLCandidate> selected;
+        if (trained.length == 1) {
+            selected = new ArrayList<>(1);
+            addUniqueWithName(selected, viable.get(0), "openzl-trained");
+        } else {
+            selected = thresholds ? selectThresholdCandidates(viable, maxCandidates)
+                    : selectDiverseCandidates(viable, maxCandidates);
+        }
+        if (thresholds && EXPECTED_TOTAL_MICROS > 0 && EXPECTED_TOLERANCE_MICROS > 0
+                && viable.stream().noneMatch(OpenZLTrainer::withinTargetLatency)) {
+            constraints += "; no candidate within target latency tolerance";
+        }
         List<OpenZLTrainedCodec> codecs = new ArrayList<>(selected.size());
         for (OpenZLCandidate candidate : selected) {
             codecs.add(new OpenZLTrainedCodec(candidate.name, messageType, candidate.bytes));
         }
-        return codecs;
+        return new TrainingResult(codecs, selected, fitNanos, System.nanoTime() - selectionStart,
+                evaluated.size(), evaluationSamples.length, constraints);
     }
 
-    static String summarizeSelected(List<OpenZLTrainedCodec> codecs) {
-        StringBuilder out = new StringBuilder();
-        for (OpenZLTrainedCodec codec : codecs) {
-            if (out.length() > 0) {
-                out.append(", ");
+    static final class TrainingResult {
+        final List<OpenZLTrainedCodec> codecs;
+        private final List<OpenZLCandidate> selected;
+        final long fitNanos;
+        final long selectionNanos;
+        final int evaluatedCandidates;
+        final int evaluationSamples;
+        final String constraints;
+
+        private TrainingResult(List<OpenZLTrainedCodec> codecs, List<OpenZLCandidate> selected,
+                               long fitNanos, long selectionNanos, int evaluatedCandidates,
+                               int evaluationSamples, String constraints) {
+            this.codecs = List.copyOf(codecs);
+            this.selected = List.copyOf(selected);
+            this.fitNanos = fitNanos;
+            this.selectionNanos = selectionNanos;
+            this.evaluatedCandidates = evaluatedCandidates;
+            this.evaluationSamples = evaluationSamples;
+            this.constraints = constraints;
+        }
+
+        String selectionSummary() {
+            StringBuilder out = new StringBuilder();
+            for (OpenZLCandidate candidate : selected) {
+                if (out.length() > 0) out.append("\n  ");
+                out.append(String.format(Locale.ROOT, "%s: %dB compressor, %.1fus enc, %.1fus dec, %.2fx ratio",
+                        candidate.name, candidate.bytes.length, candidate.encodeNanos / 1000.0,
+                        candidate.decodeNanos / 1000.0, candidate.ratio));
             }
-            out.append(codec.name()).append('=').append(codec.compressorBytes()).append('B');
+            return out.toString();
         }
-        return out.toString();
-    }
-
-    /**
-     * Returns a detailed summary including performance characteristics discovered
-     * during candidate selection.
-     */
-    static String summarizeWithMetrics(List<OpenZLTrainedCodec> codecs,
-                                       byte[][] samples,
-                                       String messageType) {
-        StringBuilder out = new StringBuilder();
-        byte[] sample = selectRepresentativeSample(samples);
-
-        for (OpenZLTrainedCodec codec : codecs) {
-            if (out.length() > 0) {
-                out.append("\n  ");
-            }
-            CandidateMetrics m = benchmarkCandidate(codec.compressorBytesArray(), new byte[][]{sample}, messageType);
-            out.append(String.format("%s: %dB compressor, %.1fus enc, %.1fus dec, %.2fx ratio",
-                    codec.name(),
-                    codec.compressorBytes(),
-                    m.encodeNanos / 1000.0,
-                    m.decodeNanos / 1000.0,
-                    m.ratio));
-        }
-        return out.toString();
-    }
-
-    /**
-     * Selects candidates based on actual performance metrics rather than compressor size.
-     * Runs a quick benchmark on each candidate to measure encode speed, decode speed, and ratio.
-     * Selects diverse candidates from the Pareto frontier of these metrics.
-     */
-    private static List<OpenZLCandidate> selectByPerformance(byte[][] trained,
-                                                              byte[][] samples,
-                                                              String messageType,
-                                                              int maxCandidates) {
-        if (trained.length <= 1) {
-            List<OpenZLCandidate> one = new ArrayList<>(1);
-            one.add(new OpenZLCandidate("openzl-trained", trained[0], 0, 0, 0));
-            return one;
-        }
-
-        // Benchmark each candidate
-        List<OpenZLCandidate> evaluated = new ArrayList<>(trained.length);
-        byte[][] samplePayloads = selectEvaluationSamples(samples, EVALUATION_SAMPLE_COUNT);
-
-        for (int i = 0; i < trained.length; i++) {
-            byte[] compressor = trained[i];
-            CandidateMetrics metrics = benchmarkCandidate(compressor, samplePayloads, messageType);
-            evaluated.add(new OpenZLCandidate(
-                    "openzl-trained-" + i,
-                    compressor,
-                    metrics.encodeNanos,
-                    metrics.decodeNanos,
-                    metrics.ratio));
-        }
-
-        if ("thresholds".equals(SELECTOR_MODE)) {
-            return selectThresholdCandidates(evaluated, maxCandidates);
-        }
-
-        // Select diverse candidates based on performance characteristics
-        return selectDiverseCandidates(evaluated, maxCandidates);
-    }
-
-    private static byte[] selectRepresentativeSample(byte[][] samples) {
-        // Use median-sized sample for representative benchmarking
-        List<byte[]> sorted = new ArrayList<>(Arrays.asList(samples));
-        sorted.sort(Comparator.comparingInt(a -> a.length));
-        return sorted.get(sorted.size() / 2);
     }
 
     private static byte[][] selectEvaluationSamples(byte[][] samples, int count) {
@@ -140,48 +135,51 @@ final class OpenZLTrainer {
         return selected;
     }
 
-    private static CandidateMetrics benchmarkCandidate(byte[] compressor, byte[][] samples, String messageType) {
+    private static CandidateMetrics benchmarkCandidate(byte[] compressor, byte[][] samples,
+                                                       Descriptors.Descriptor descriptor) {
         long encodeNanosTotal = 0L;
         long decodeNanosTotal = 0L;
         long inputBytesTotal = 0L;
         long encodedBytesTotal = 0L;
+        String messageType = descriptor.getFullName();
 
         for (byte[] sample : samples) {
             for (int i = 0; i < WARMUP_ITERATIONS; i++) {
                 byte[] encoded = OpenZLProtobuf.convert(sample, OpenZLProtobuf.Protocol.PROTO,
                         OpenZLProtobuf.Protocol.ZL, compressor, messageType);
+                if (encoded == null) throw new IllegalStateException("Candidate returned null during warmup");
                 OpenZLProtobuf.convert(encoded, OpenZLProtobuf.Protocol.ZL,
                         OpenZLProtobuf.Protocol.PROTO, compressor, messageType);
             }
 
+            byte[][] encoded = new byte[MEASURE_ITERATIONS][];
             long encodeStart = System.nanoTime();
-            byte[] encoded = null;
             for (int i = 0; i < MEASURE_ITERATIONS; i++) {
-                encoded = OpenZLProtobuf.convert(sample, OpenZLProtobuf.Protocol.PROTO,
+                encoded[i] = OpenZLProtobuf.convert(sample, OpenZLProtobuf.Protocol.PROTO,
                         OpenZLProtobuf.Protocol.ZL, compressor, messageType);
             }
-            long encodeNanos = (System.nanoTime() - encodeStart) / MEASURE_ITERATIONS;
+            encodeNanosTotal += System.nanoTime() - encodeStart;
+            for (byte[] frame : encoded) {
+                if (frame == null) throw new IllegalStateException("Candidate returned null during measured encode");
+                inputBytesTotal += sample.length;
+                encodedBytesTotal += frame.length;
+            }
 
+            byte[][] decoded = new byte[MEASURE_ITERATIONS][];
             long decodeStart = System.nanoTime();
             for (int i = 0; i < MEASURE_ITERATIONS; i++) {
-                OpenZLProtobuf.convert(encoded, OpenZLProtobuf.Protocol.ZL,
+                decoded[i] = OpenZLProtobuf.convert(encoded[i], OpenZLProtobuf.Protocol.ZL,
                         OpenZLProtobuf.Protocol.PROTO, compressor, messageType);
             }
-            long decodeNanos = (System.nanoTime() - decodeStart) / MEASURE_ITERATIONS;
-
-            encodeNanosTotal += encodeNanos;
-            decodeNanosTotal += decodeNanos;
-            inputBytesTotal += sample.length;
-            encodedBytesTotal += (encoded == null ? sample.length : encoded.length);
+            decodeNanosTotal += System.nanoTime() - decodeStart;
+            for (byte[] reply : decoded) {
+                BenchmarkRunner.verifyDecoded(descriptor, sample, reply, "Candidate selection round trip failed");
+            }
         }
 
-        long encodeNanosAvg = encodeNanosTotal / Math.max(1, samples.length);
-        long decodeNanosAvg = decodeNanosTotal / Math.max(1, samples.length);
-        double ratio = encodedBytesTotal > 0
-                ? (double) inputBytesTotal / encodedBytesTotal
-                : 1.0;
-
-        return new CandidateMetrics(encodeNanosAvg, decodeNanosAvg, ratio);
+        long measuredCalls = (long) samples.length * MEASURE_ITERATIONS;
+        return new CandidateMetrics(encodeNanosTotal / measuredCalls, decodeNanosTotal / measuredCalls,
+                encodedBytesTotal > 0 ? (double) inputBytesTotal / encodedBytesTotal : 1.0);
     }
 
     /**
@@ -192,12 +190,8 @@ final class OpenZLTrainer {
      * - balanced: good overall performance (geometric mean of normalized metrics)
      * - speed-optimized: best combined encode+decode speed
      */
-    private static List<OpenZLCandidate> selectDiverseCandidates(List<OpenZLCandidate> candidates,
+    private static List<OpenZLCandidate> selectDiverseCandidates(List<OpenZLCandidate> viable,
                                                                     int maxCandidates) {
-        List<OpenZLCandidate> viable = filterByMinRatio(candidates);
-        if (viable.isEmpty()) {
-            viable = candidates;
-        }
 
         List<OpenZLCandidate> selected = new ArrayList<>();
 
@@ -279,22 +273,15 @@ final class OpenZLTrainer {
         return selected;
     }
 
-    private static List<OpenZLCandidate> selectThresholdCandidates(List<OpenZLCandidate> candidates,
+    private static List<OpenZLCandidate> selectThresholdCandidates(List<OpenZLCandidate> viable,
                                                                    int maxCandidates) {
-        List<OpenZLCandidate> viable = filterByThresholds(candidates);
-        if (viable.isEmpty()) {
-            viable = filterByMinRatio(candidates);
-        }
-        if (viable.isEmpty()) {
-            viable = candidates;
-        }
 
         List<OpenZLCandidate> selected = new ArrayList<>();
 
         OpenZLCandidate bestRatio = null;
         OpenZLCandidate fastestTotal = null;
         OpenZLCandidate nearestLatency = null;
-        long nearestDistance = Long.MAX_VALUE;
+        double nearestDistance = Double.POSITIVE_INFINITY;
 
         for (OpenZLCandidate c : viable) {
             if (bestRatio == null || c.ratio > bestRatio.ratio) {
@@ -306,9 +293,8 @@ final class OpenZLTrainer {
             }
 
             if (EXPECTED_TOTAL_MICROS > 0) {
-                long totalMicros = totalNanos(c) / 1000L;
-                long distance = Math.abs(totalMicros - EXPECTED_TOTAL_MICROS);
-                if (EXPECTED_TOLERANCE_MICROS > 0 && distance > EXPECTED_TOLERANCE_MICROS) {
+                double distance = Math.abs(totalNanos(c) / 1_000.0 - EXPECTED_TOTAL_MICROS);
+                if (!withinTargetLatency(c)) {
                     continue;
                 }
                 if (nearestLatency == null || distance < nearestDistance
@@ -335,9 +321,9 @@ final class OpenZLTrainer {
             if (c.ratio < MIN_COMPETITIVE_RATIO) {
                 continue;
             }
-            long encodeMicros = c.encodeNanos / 1000L;
-            long decodeMicros = c.decodeNanos / 1000L;
-            long totalMicros = (c.encodeNanos + c.decodeNanos) / 1000L;
+            double encodeMicros = c.encodeNanos / 1_000.0;
+            double decodeMicros = c.decodeNanos / 1_000.0;
+            double totalMicros = totalNanos(c) / 1_000.0;
             if (MAX_ENCODE_MICROS > 0 && encodeMicros > MAX_ENCODE_MICROS) {
                 continue;
             }
@@ -360,6 +346,11 @@ final class OpenZLTrainer {
             }
         }
         return viable;
+    }
+
+    private static boolean withinTargetLatency(OpenZLCandidate candidate) {
+        return EXPECTED_TOLERANCE_MICROS <= 0
+                || Math.abs(totalNanos(candidate) / 1_000.0 - EXPECTED_TOTAL_MICROS) <= EXPECTED_TOLERANCE_MICROS;
     }
 
     private static long totalNanos(OpenZLCandidate candidate) {

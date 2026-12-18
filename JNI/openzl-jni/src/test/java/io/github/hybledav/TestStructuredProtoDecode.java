@@ -8,8 +8,11 @@ import com.google.protobuf.DynamicMessage;
 import org.junit.jupiter.api.Test;
 
 import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.ReadOnlyBufferException;
 import java.util.Arrays;
+import java.util.ArrayList;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,6 +58,131 @@ class TestStructuredProtoDecode {
             assertTrue(packedBytes > 0);
             OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes);
             assertThrows(IllegalStateException.class, () -> OpenZLDecodedStreams.checkOutputLimit(frame, packedBytes - 1L));
+        }
+    }
+
+    @Test
+    void distinguishesLayoutMismatchFromCorruptionAndReconstructionFailure() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var input = new OpenZLStructuredProtoInputs();
+        int tag = OpenZLStructuredProtoInputs.fieldTag(OpenZLStructuredProtoInputs.rootPathHash(), 2);
+        input.writeBytesField(2, tag, ByteString.copyFrom(PAYLOAD));
+        input.writeStop();
+        byte[] expected = DynamicMessage.newBuilder(batch)
+                .setField(batch.findFieldByNumber(2), ByteString.copyFrom(PAYLOAD)).build().toByteArray();
+        byte[] structured = OpenZLStructuredProtobuf.compress(input, null, batch);
+        byte[] legacy = OpenZLProtobuf.convertUntrained(expected, OpenZLProtobuf.Protocol.PROTO,
+                OpenZLProtobuf.Protocol.ZL, batch.getFullName());
+
+        assertThrows(OpenZLLayoutMismatchException.class,
+                () -> OpenZLStructuredProtobuf.decompress(legacy, batch, 1024, WORKING_LIMIT));
+        assertThrows(OpenZLLayoutMismatchException.class,
+                () -> OpenZLProtobuf.decompress(structured, batch, 1024, WORKING_LIMIT));
+        OpenZLDecodedStreams.visit(legacy, new OpenZLDecodedStreams.Workspace(4096),
+                OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                    assertThrows(OpenZLLayoutMismatchException.class,
+                            () -> OpenZLStructuredProtobuf.reconstruct(opened, batch, 1024, WORKING_LIMIT));
+                    return null;
+                });
+        assertEquals(IllegalStateException.class, assertThrows(IllegalStateException.class,
+                () -> OpenZLStructuredProtobuf.decompress(Arrays.copyOf(structured, structured.length - 1),
+                        batch, 1024, WORKING_LIMIT)).getClass());
+        assertEquals(IllegalStateException.class, assertThrows(IllegalStateException.class,
+                () -> OpenZLStructuredProtobuf.decompress(structured, batch, 1, WORKING_LIMIT)).getClass());
+    }
+
+    @Test
+    void legacyValueBytesThatLookLikeControlHeadersStillAllowFallback() throws Exception {
+        final int magic = 0x5A4C5053;
+        var descriptor = testSchema().findMessageTypeByName("MagicRecord");
+        OpenZLProtobuf.registerSchema(descriptor);
+        byte[] unknown = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(magic).putInt(99).array();
+        byte[] shortHeader = Arrays.copyOf(unknown, 4);
+        for (byte[] bytes : new byte[][] {unknown, shortHeader}) {
+            var message = DynamicMessage.newBuilder(descriptor)
+                    .setField(descriptor.findFieldByNumber(1), List.of(magic, 1))
+                    .setField(descriptor.findFieldByNumber(2), List.of(magic, 1)) // Duplicate control-kind lookalike.
+                    .setField(descriptor.findFieldByNumber(3), List.of(Float.intBitsToFloat(magic), Float.intBitsToFloat(2)))
+                    .setField(descriptor.findFieldByNumber(4), List.of(Double.longBitsToDouble((3L << 32) | magic)))
+                    .setField(descriptor.findFieldByNumber(5), ByteString.copyFrom(bytes)).build();
+            byte[] expected = message.toByteArray();
+            byte[] legacy = OpenZLProtobuf.convertUntrained(expected, OpenZLProtobuf.Protocol.PROTO,
+                    OpenZLProtobuf.Protocol.ZL, descriptor.getFullName());
+            byte[] untagged = removeStreamTags(legacy);
+            for (byte[] frame : new byte[][] {legacy, untagged}) {
+                assertArrayEquals(expected, OpenZLProtobuf.decompress(frame, descriptor, 1024, WORKING_LIMIT));
+                assertThrows(OpenZLLayoutMismatchException.class,
+                        () -> OpenZLStructuredProtobuf.decompress(frame, descriptor, 1024, WORKING_LIMIT));
+                OpenZLDecodedStreams.visit(frame, new OpenZLDecodedStreams.Workspace(4096),
+                        OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                            assertThrows(OpenZLLayoutMismatchException.class,
+                                    () -> OpenZLStructuredProtobuf.reconstruct(opened, descriptor, 1024, WORKING_LIMIT));
+                            return null;
+                        });
+            }
+            // Verify that the re-encoded frame really exercises the untagged
+            // scanner with all three magic-like kinds and a duplicate kind.
+            OpenZLDecodedStreams.visit(untagged, new OpenZLDecodedStreams.Workspace(4096), 0, opened -> {
+                ByteBuffer packed = ByteBuffer.wrap(opened.packedBytes(), 0, opened.packedSize()).order(ByteOrder.LITTLE_ENDIAN);
+                int streams = packed.getInt();
+                int[] lookalikes = new int[4];
+                for (int stream = 0; stream < streams; stream++) {
+                    packed.getInt(); packed.getInt(); packed.getInt();
+                    assertEquals(0, packed.getInt(), "Expected output without metadata");
+                    packed.getInt();
+                    int size = packed.getInt();
+                    int lengths = packed.getInt();
+                    int payload = packed.position();
+                    if (size >= 4 && packed.getInt(payload) == magic) {
+                        int kind = size >= 8 ? packed.getInt(payload + 4) : 0;
+                        if (kind >= 1 && kind <= 3) lookalikes[kind]++;
+                        else lookalikes[0]++;
+                    }
+                    packed.position(payload + size + lengths);
+                }
+                assertEquals(2, lookalikes[1]);
+                assertEquals(1, lookalikes[2]);
+                assertEquals(1, lookalikes[3]);
+                assertTrue(lookalikes[0] > 0);
+                return null;
+            });
+        }
+    }
+
+    @Test
+    void untaggedStructuredValueLookalikesRemainOrdinaryValues() throws Exception {
+        final int magic = 0x5A4C5053;
+        var descriptor = testSchema().findMessageTypeByName("MagicRecord");
+        OpenZLProtobuf.registerSchema(descriptor);
+        byte[] bytes = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(magic).putInt(1).array();
+        var message = DynamicMessage.newBuilder(descriptor)
+                .setField(descriptor.findFieldByNumber(1), List.of(magic, 1))
+                .setField(descriptor.findFieldByNumber(5), ByteString.copyFrom(bytes)).build();
+        var input = new OpenZLStructuredProtoInputs();
+        int root = OpenZLStructuredProtoInputs.rootPathHash();
+        input.writeRepeatedInt32Field(1, OpenZLStructuredProtoInputs.fieldTag(root, 1), List.of(magic, 1));
+        input.writeBytesField(5, OpenZLStructuredProtoInputs.fieldTag(root, 5), ByteString.copyFrom(bytes));
+        input.writeStop();
+        byte[] frame = removeStreamTags(OpenZLStructuredProtobuf.compress(input, null, descriptor));
+        assertArrayEquals(message.toByteArray(), OpenZLStructuredProtobuf.decompress(frame, descriptor));
+        assertThrows(OpenZLLayoutMismatchException.class,
+                () -> OpenZLProtobuf.decompress(frame, descriptor, 1024, WORKING_LIMIT));
+    }
+
+    private static byte[] removeStreamTags(byte[] frame) {
+        try (var codec = new OpenZLCompressor(OpenZLGraph.GENERIC)) {
+            List<TypedInput> inputs = new ArrayList<>();
+            for (TypedOutput output : codec.decompressOutputs(frame)) {
+                switch (output.type()) {
+                    case SERIAL: inputs.add(TypedInput.serial(output.bytes())); break;
+                    case STRUCT: inputs.add(TypedInput.structs(output.bytes(), output.elementWidth())); break;
+                    case NUMERIC: inputs.add(TypedInput.numeric(output.bytes(), output.elementWidth())); break;
+                    case STRING: inputs.add(TypedInput.strings(output.bytes(), output.stringLengths())); break;
+                    default: throw new AssertionError("Unexpected stream type");
+                }
+            }
+            return codec.compressInputs(inputs.toArray(new TypedInput[0]));
         }
     }
 
@@ -362,6 +490,12 @@ class TestStructuredProtoDecode {
                         .addField(field("items", 1, Type.TYPE_MESSAGE).setTypeName(".structured_decode_test.Item")
                                 .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
                         .addField(field("payload", 2, Type.TYPE_BYTES)))
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("MagicRecord")
+                        .addField(field("signed_values", 1, Type.TYPE_INT32).setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("unsigned_values", 2, Type.TYPE_UINT32).setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("floats", 3, Type.TYPE_FLOAT).setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("doubles", 4, Type.TYPE_DOUBLE).setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REPEATED))
+                        .addField(field("payload", 5, Type.TYPE_BYTES)))
                 .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("RequiredRecord")
                         .addField(field("payload", 1, Type.TYPE_BYTES)
                                 .setLabel(DescriptorProtos.FieldDescriptorProto.Label.LABEL_REQUIRED)))

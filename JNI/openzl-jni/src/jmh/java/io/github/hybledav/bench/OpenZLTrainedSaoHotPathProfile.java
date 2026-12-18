@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import io.github.hybledav.OpenZLProtobuf;
+import io.github.hybledav.OpenZLProtobuf.DirectIntoProfileSnapshot;
 import io.github.hybledav.SchemaFixtures;
 import io.github.hybledav.TrainOptions;
 
@@ -58,81 +59,68 @@ public final class OpenZLTrainedSaoHotPathProfile {
             encodeOnce(protoInput, evalProto.length, descriptor, compressor, zlOutput);
         }
 
-        long[] beforeEncodeCounters = OpenZLProtobuf.directIntoProfileValues();
+        DirectIntoProfileSnapshot beforeEncodeCounters = OpenZLProtobuf.directIntoProfile();
         long encodeStart = System.nanoTime();
         int totalEncoded = 0;
         for (int i = 0; i < iterations; ++i) {
             totalEncoded += encodeOnce(protoInput, evalProto.length, descriptor, compressor, zlOutput);
         }
         long encodeNs = System.nanoTime() - encodeStart;
-        long[] afterEncodeCounters = OpenZLProtobuf.directIntoProfileValues();
+        DirectIntoProfileSnapshot afterEncodeCounters = OpenZLProtobuf.directIntoProfile();
 
-        byte[] zlPayload = OpenZLProtobuf.convert(evalProto,
-                OpenZLProtobuf.Protocol.PROTO,
-                OpenZLProtobuf.Protocol.ZL,
-                compressor,
-                descriptor);
-        ByteBuffer zlInput = ByteBuffer.allocateDirect(zlPayload.length);
-        zlInput.put(zlPayload).flip();
+        byte[] zlPayload = new byte[zlOutput.remaining()];
+        zlOutput.duplicate().get(zlPayload);
+        DynamicMessage expected = DynamicMessage.parseFrom(descriptor, evalProto);
+        if (!expected.equals(DynamicMessage.parseFrom(descriptor, OpenZLProtobuf.convert(zlPayload,
+                OpenZLProtobuf.Protocol.ZL, OpenZLProtobuf.Protocol.PROTO, compressor, descriptor)))) {
+            throw new IllegalStateException("Profiled direct encode did not round-trip the input");
+        }
 
         for (int i = 0; i < warmup; ++i) {
             decodeOnce(zlPayload, descriptor, compressor);
         }
 
-        long[] beforeDecodeCounters = OpenZLProtobuf.directIntoProfileValues();
         long decodeStart = System.nanoTime();
         int totalDecoded = 0;
         for (int i = 0; i < iterations; ++i) {
             totalDecoded += decodeOnce(zlPayload, descriptor, compressor);
         }
         long decodeNs = System.nanoTime() - decodeStart;
-        long[] afterDecodeCounters = OpenZLProtobuf.directIntoProfileValues();
-
-        report("PROTO->ZL", encodeNs, iterations, evalProto.length, totalEncoded / iterations, beforeEncodeCounters, afterEncodeCounters);
-        report("ZL->PROTO", decodeNs, iterations, zlPayload.length, totalDecoded / iterations, beforeDecodeCounters, afterDecodeCounters);
+        reportWall("PROTO->ZL (direct input and output)", encodeNs, iterations, evalProto.length, totalEncoded / iterations);
+        System.out.println(formatStageProfile(beforeEncodeCounters, afterEncodeCounters));
+        reportWall("ZL->PROTO (array API)", decodeNs, iterations, zlPayload.length, totalDecoded / iterations);
+        System.out.println("  native stage timings unavailable for the array decode API; calls sampled=0");
     }
 
-    private static void report(String label,
-                               long elapsedNs,
-                               int iterations,
-                               int avgInBytes,
-                               int avgOutBytes,
-                               long[] before,
-                               long[] after) {
-        long calls = Math.max(1, after[4] - before[4]);
-        long parse = Math.max(0, after[1] - before[1]);
-        long serialize = Math.max(0, after[2] - before[2]);
-        long write = Math.max(0, after[3] - before[3]);
-        long staged = parse + serialize + write;
-
+    private static void reportWall(String label, long elapsedNs, int iterations, int avgInBytes, int avgOutBytes) {
         double wallUs = (elapsedNs / 1_000.0) / iterations;
         double kops = (iterations * 1_000_000.0) / elapsedNs;
+        System.out.printf(Locale.ROOT, "%n%s%n  wall: %.3f us/op, %.2f Kops/s%n  payload: in=%d B, out=%d B%n",
+                label, wallUs, kops, avgInBytes, avgOutBytes);
+    }
+
+    static String formatStageProfile(DirectIntoProfileSnapshot before, DirectIntoProfileSnapshot after) {
+        if (!before.enabled() || !after.enabled()) {
+            return "  native stage timings unavailable (set OPENZL_JNI_DIRECT_INTO_PROFILE=1); calls sampled=0";
+        }
+        long calls = after.calls() - before.calls();
+        long parse = after.parseNanos() - before.parseNanos();
+        long serialize = after.serializeNanos() - before.serializeNanos();
+        long write = after.writeNanos() - before.writeNanos();
+        if (calls < 0 || parse < 0 || serialize < 0 || write < 0) {
+            throw new IllegalStateException("Direct-into profile counters moved backwards");
+        }
+        if (calls == 0) {
+            return "  native stage timings unavailable (no direct-output calls sampled); calls sampled=0";
+        }
+        long staged = parse + serialize + write;
         double parseUs = parse / (double) calls / 1_000.0;
         double serializeUs = serialize / (double) calls / 1_000.0;
         double writeUs = write / (double) calls / 1_000.0;
         double stageTotalUs = staged / (double) calls / 1_000.0;
-
-        double parsePct = staged == 0 ? 0 : 100.0 * parse / staged;
-        double serializePct = staged == 0 ? 0 : 100.0 * serialize / staged;
-        double writePct = staged == 0 ? 0 : 100.0 * write / staged;
-
-        System.out.printf(Locale.ROOT,
-                "%n%s%n  wall: %.3f us/op, %.2f Kops/s%n  payload: in=%d B, out=%d B%n"
-                        + "  native stage avg (us/op): parse=%.3f (%.1f%%), serialize=%.3f (%.1f%%), write=%.3f (%.1f%%), sum=%.3f%n"
-                        + "  calls sampled=%d%n",
-                label,
-                wallUs,
-                kops,
-                avgInBytes,
-                avgOutBytes,
-                parseUs,
-                parsePct,
-                serializeUs,
-                serializePct,
-                writeUs,
-                writePct,
-                stageTotalUs,
-                calls);
+        return String.format(Locale.ROOT,
+                "  native stage avg (us/sampled call): parse=%.3f, serialize=%.3f, write=%.3f, sum=%.3f%n"
+                        + "  calls sampled=%d", parseUs, serializeUs, writeUs, stageTotalUs, calls);
     }
 
     private static int encodeOnce(ByteBuffer input,

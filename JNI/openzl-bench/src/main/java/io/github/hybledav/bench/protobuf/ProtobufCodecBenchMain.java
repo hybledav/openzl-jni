@@ -6,8 +6,11 @@ import io.github.hybledav.TrainOptions;
 import io.github.hybledav.utils.sao.SaoDataLoader;
 import io.github.hybledav.utils.sao.SaoPayloadGenerator;
 
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -19,7 +22,10 @@ public final class ProtobufCodecBenchMain {
     public static void main(String[] args) throws Exception {
         int payloadCount = Integer.getInteger("bench.payload.count", 256);
         int payloadChunkBytes = Integer.getInteger("bench.payload.chunk.bytes", 4096);
-        String payloadMode = System.getProperty("bench.payload.mode", "sao").trim().toLowerCase(Locale.ROOT);
+        String payloadMode = payloadMode(System.getProperty("bench.payload.mode", "sao"));
+        if (payloadCount <= 0 || payloadChunkBytes <= 0) {
+            throw new IllegalArgumentException("Payload count and chunk bytes must be positive");
+        }
         int warmup = Integer.getInteger("bench.warmup.iterations", 1000);
         int measure = Integer.getInteger("bench.measure.iterations", 10000);
         int threads = Integer.getInteger("bench.threads", Math.max(1, Runtime.getRuntime().availableProcessors() / 2));
@@ -35,24 +41,21 @@ public final class ProtobufCodecBenchMain {
         byte[] sao = SaoDataLoader.loadRaw(saoPath);
         List<byte[]> payloads;
         Descriptors.Descriptor schema;
-        switch (payloadMode) {
-            case "dynamic":
-                payloads = DynamicBenchPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
-                OpenZLProtobuf.registerSchema(BenchSchema.descriptorBytes());
-                schema = BenchSchema.descriptor();
-                break;
-            case "sao":
-            default:
-                payloads = SaoPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
-                OpenZLProtobuf.registerSchema(SaoPayloadGenerator.descriptorBytes());
-                schema = SaoPayloadGenerator.descriptor();
-                break;
+        byte[] descriptorBytes;
+        if ("dynamic".equals(payloadMode)) {
+            payloads = DynamicBenchPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
+            descriptorBytes = BenchSchema.descriptorBytes();
+            schema = BenchSchema.descriptor();
+        } else {
+            payloads = SaoPayloadGenerator.makePayloads(sao, payloadCount, payloadChunkBytes);
+            descriptorBytes = SaoPayloadGenerator.descriptorBytes();
+            schema = SaoPayloadGenerator.descriptor();
         }
+        OpenZLProtobuf.registerSchema(descriptorBytes);
         String messageType = schema.getFullName();
 
         TrainOptions opts = new TrainOptions();
-        // Increased default from 30s to 120s to allow better model convergence
-        // Training was frequently stopping early before finding optimal graphs
+        // Bound native fitting time independently of Java-side selection measurements.
         opts.maxTimeSecs = Integer.getInteger("bench.openzl.train.max.secs", 120);
         opts.threads = Integer.getInteger("bench.openzl.train.threads", 4);
         opts.numSamples = Integer.getInteger("bench.openzl.train.samples", payloadCount);
@@ -61,14 +64,10 @@ public final class ProtobufCodecBenchMain {
 
         byte[][] trainingSamples = payloads.toArray(new byte[0][]);
 
-        long trainStart = System.nanoTime();
-        List<OpenZLTrainedCodec> trainedCandidates = OpenZLTrainer.trainCandidateCodecs(
-                messageType,
-                trainingSamples,
-                opts,
-                openzlCandidateCount);
+        OpenZLTrainer.TrainingResult training = OpenZLTrainer.trainCandidateCodecs(
+                schema, trainingSamples, opts, openzlCandidateCount);
+        List<OpenZLTrainedCodec> trainedCandidates = training.codecs;
         List<Codec> codecs = CodecRegistry.defaultCodecs(messageType, trainedCandidates);
-        long trainNs = System.nanoTime() - trainStart;
 
         System.out.printf(Locale.ROOT,
                 "mode=%s, SAO=%d B, payloads=%d, avgPayload=%d B, warmup=%d, measure=%d, requested_threads=%d, workers=%d%n",
@@ -80,11 +79,16 @@ public final class ProtobufCodecBenchMain {
                 measure,
                 threads,
                 runner.workers());
+        System.out.printf(Locale.ROOT, "SAO raw sha256=%s, descriptor-set sha256=%s, serialized payload sequence sha256=%s%n",
+                sha256(sao), sha256(descriptorBytes), payloadSequenceDigest(payloads));
+        System.out.printf(Locale.ROOT, "Schema=%s, representation=%s%n", messageType,
+                "dynamic".equals(payloadMode) ? "SAO-derived dynamic messages" : "JNI SAO proto2 fixed-width rows");
         System.out.printf(Locale.ROOT,
-                "OpenZL training: %.2f ms, candidates=%d%n  %s%n",
-                trainNs / 1_000_000.0,
-                trainedCandidates.size(),
-                OpenZLTrainer.summarizeWithMetrics(trainedCandidates, trainingSamples, messageType));
+                "OpenZL native fit: %.2f ms; Java candidate selection and codec setup: %.2f ms%n"
+                        + "Selection: %d candidates evaluated on %d spaced samples, %d selected; %s%n  %s%n",
+                training.fitNanos / 1_000_000.0, training.selectionNanos / 1_000_000.0,
+                training.evaluatedCandidates, training.evaluationSamples, trainedCandidates.size(),
+                training.constraints, training.selectionSummary());
 
         List<BenchResult> results = new ArrayList<>();
         for (Codec codec : codecs) {
@@ -105,6 +109,39 @@ public final class ProtobufCodecBenchMain {
         }
     }
 
+    static String payloadMode(String value) {
+        String normalized = value.trim().toLowerCase(Locale.ROOT);
+        if (!"sao".equals(normalized) && !"dynamic".equals(normalized)) {
+            throw new IllegalArgumentException("bench.payload.mode must be sao or dynamic: " + value);
+        }
+        return normalized;
+    }
+
+    private static String sha256(byte[] input) throws NoSuchAlgorithmException {
+        return hexadecimal(MessageDigest.getInstance("SHA-256").digest(input));
+    }
+
+    static String payloadSequenceDigest(List<byte[]> payloads) throws NoSuchAlgorithmException {
+        MessageDigest checksum = MessageDigest.getInstance("SHA-256");
+        ByteBuffer length = ByteBuffer.allocate(Integer.BYTES);
+        for (byte[] payload : payloads) {
+            length.clear();
+            length.putInt(payload.length);
+            checksum.update(length.array());
+            checksum.update(payload);
+        }
+        return hexadecimal(checksum.digest());
+    }
+
+    private static String hexadecimal(byte[] digest) {
+        StringBuilder text = new StringBuilder(digest.length * 2);
+        for (byte value : digest) {
+            text.append(Character.forDigit((value & 0xFF) >>> 4, 16));
+            text.append(Character.forDigit(value & 0x0F, 16));
+        }
+        return text.toString();
+    }
+
     private static int averageSize(List<byte[]> payloads) {
         long sum = 0L;
         for (byte[] payload : payloads) {
@@ -114,7 +151,7 @@ public final class ProtobufCodecBenchMain {
     }
 
     private static void printTable(List<BenchResult> results) {
-        System.out.println();
+        System.out.println("\nMeasured codec calls over the cyclic payload collection:");
         System.out.println("codec            | encode_us | decode_us | encode_kops | decode_kops | in_B | out_B | ratio");
         System.out.println("-----------------+-----------+-----------+-------------+-------------+------+-------+------");
         for (BenchResult r : results) {
@@ -237,7 +274,7 @@ public final class ProtobufCodecBenchMain {
         ranking.sort((a, b) -> Double.compare(b.score, a.score));
 
         System.out.printf(Locale.ROOT,
-                "%nBalanced ranking (weights encode=%.2f decode=%.2f ratio=%.2f)%n",
+                "%nBalanced ranking on measured codec results (weights encode=%.2f decode=%.2f ratio=%.2f)%n",
                 wE,
                 wD,
                 wR);
