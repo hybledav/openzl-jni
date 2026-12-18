@@ -19,7 +19,7 @@ SetArena resolveArenaSetter()
     // The JNI library is loaded locally by the JVM. Acquire a temporary handle
     // to the already-loaded object rather than relying on RTLD_NEXT visibility.
     void* handle = nullptr;
-    dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) {
+    dl_iterate_phdr([](dl_phdr_info* info, size_t, void* data) -> int {
         if (!info->dlpi_name || !std::strstr(info->dlpi_name, "openzl_jni")) return 0;
         auto& handle = *static_cast<void**>(data);
         handle = dlopen(info->dlpi_name, RTLD_NOW | RTLD_NOLOAD);
