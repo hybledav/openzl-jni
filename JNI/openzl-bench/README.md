@@ -24,14 +24,23 @@ package’s code, start from its linked source revision.
 
 ```bash
 mvn -f JNI/pom.xml -pl openzl-bench -am -Dnative.build=true -Dgpg.skip=true -DskipTests install
-mvn -f JNI/pom.xml -pl openzl-bench exec:java
-```
-
-To select a different SAO file, use `sao.path`.
-
-```bash
 mvn -f JNI/pom.xml -pl openzl-bench exec:java -Dsao.path=/path/to/sao.bz2
 ```
+
+Both payload modes require an explicit SAO file in the Silesia little-endian catalog layout,
+provided uncompressed or bzip2-compressed via `sao.path` or `SILESIA_SAO_PATH`. The `dynamic`
+mode embeds chunks of the input bytes in a different synthetic message schema. A missing file
+or an unrecognized mode fails the run. The report records SHA-256 digests of the expanded input,
+FileDescriptorSet, and ordered length-prefixed serialized payloads. The JNI SAO proto2 schema
+contains 11 fields with fixed-width quantities and synthetic zero fields. The Managed traffic
+suite's NASA SAO dataset uses a different representation; compare codec results only when input
+and schema digests establish matching serialized payloads.
+
+Native fitting, candidate selection and measured codec loops are timed separately. Candidate
+selection measures up to eight evenly spaced samples from the training collection. Its summary
+reports those actual observations, identifies any relaxed selection limits, and verifies decoded
+candidate frames. The main table and balanced ranking use the measured cyclic payload collection.
+The diagnostic uses a single process, a fixed codec order and the fitting collection for replay.
 
 ## Options
 
@@ -47,6 +56,7 @@ mvn -f JNI/pom.xml -pl openzl-bench exec:java -Dsao.path=/path/to/sao.bz2
 - `-Dbench.openzl.train.samples` defaults to the payload count.
 - `-Dbench.openzl.train.pareto=true`
 - `-Dbench.openzl.candidates=5`
+- `-Dbench.openzl.selector=diverse` or `thresholds`; the report identifies any fallback to relaxed thresholds.
 - `-Dbench.rank.weight.encode=0.45`
 - `-Dbench.rank.weight.decode=0.25`
 - `-Dbench.rank.weight.ratio=0.30`

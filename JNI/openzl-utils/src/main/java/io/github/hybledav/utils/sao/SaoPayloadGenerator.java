@@ -10,10 +10,8 @@ import java.util.List;
 
 /**
  * Generates SAO payloads in row-oriented format (one message per star record).
- * This preserves the natural data layout without columnar transposition,
- * which would artificially improve compression ratios.
- * 
- * Use this for realistic benchmark comparisons against the OpenZL paper results.
+ * This diagnostic schema uses fixed-width fields and explicitly set synthetic zero values.
+ * Compare codec measurements using the same serialized payloads and schema.
  */
 public final class SaoPayloadGenerator {
     private static final String PACKAGE = "openzl.integration";

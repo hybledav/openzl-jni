@@ -73,7 +73,7 @@ final class BenchmarkRunner {
             long totalEncoded = 0;
             for (int i = 0; i < measureIterations; i++) {
                 byte[] original = payload(i);
-                verifyDecoded(schema, original, decoded[i], i);
+                verifyDecoded(schema, original, decoded[i], "Decoded payload " + i + " differs for codec " + codec.name());
                 totalInput += original.length;
                 totalEncoded += encoded[i].length;
             }
@@ -189,22 +189,23 @@ final class BenchmarkRunner {
             return payloads.get(iteration % payloads.size());
         }
 
-        private void verifyDecoded(Descriptors.Descriptor schema, byte[] original, byte[] output, int iteration) {
-            if (Arrays.equals(original, output)) {
-                return;
-            }
-            String message = "Decoded payload " + iteration + " differs for codec " + codec.name();
-            if (output != null) {
-                try {
-                    if (DynamicMessage.parseFrom(schema, original).equals(DynamicMessage.parseFrom(schema, output))) {
-                        return;
-                    }
-                } catch (InvalidProtocolBufferException ex) {
-                    throw new IllegalStateException(message, ex);
-                }
-            }
-            throw new IllegalStateException(message);
+
+    }
+
+    static void verifyDecoded(Descriptors.Descriptor schema, byte[] original, byte[] output, String message) {
+        if (Arrays.equals(original, output)) {
+            return;
         }
+        if (output != null) {
+            try {
+                if (DynamicMessage.parseFrom(schema, original).equals(DynamicMessage.parseFrom(schema, output))) {
+                    return;
+                }
+            } catch (InvalidProtocolBufferException ex) {
+                throw new IllegalStateException(message, ex);
+            }
+        }
+        throw new IllegalStateException(message);
     }
 
     private double microsPerOperation(long nanos) {
