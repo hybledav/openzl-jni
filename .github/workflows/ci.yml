@@ -232,6 +232,21 @@ jobs:
           protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
           python3 scripts/validate_public_examples.py --classpath "$folder/java.jar:$folder/native.jar:$protobuf" --run
 
+      - name: Check Java/native identity against mismatched artifacts
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          folder="$RUNNER_TEMP/published-guide"
+          base="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar"
+          native="JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-linux_amd64.jar"
+          protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
+          javac --release 11 -cp "$base" -d "$folder" scripts/validation/NativeIdentity.java
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity
+          java -cp "$folder:$base:$folder/native.jar:$protobuf" NativeIdentity mismatch
+          mkdir -p "$folder/old-native"
+          unzip -p "$folder/native.jar" lib/linux_amd64/libopenzl_jni.so > "$folder/old-native/libopenzl_jni.so"
+          java -Djava.library.path="$folder/old-native" -cp "$folder:$base:$protobuf" NativeIdentity mismatch
+
       - name: Verify packaged JNI exports
         shell: bash
         run: |
@@ -267,6 +282,20 @@ jobs:
             --base-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar" \
             --native-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-${{ matrix.classifier }}.jar" \
             --count 2000 --output "${RUNNER_TEMP}/openzl-native-validation"
+
+      - name: Inject native exception failures
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          src="$PWD/cmake_build/_deps/openzl-src"
+          build="$PWD/cmake_build/_deps/openzl-build"
+          fault="$RUNNER_TEMP/openzl-faults.so"
+          c++ -std=c++17 -shared -fPIC -I"$src" -I"$src/include" -I"$src/cpp/include" \
+            -I"$build/include" -I"$build/cpp/include" scripts/validation/NativeExceptionFaults.cpp -o "$fault"
+          python3 scripts/validate_native.py \
+            --base-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}.jar" \
+            --native-jar "JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-linux_amd64.jar" \
+            --fault-library "$fault" --modes faults --output "${RUNNER_TEMP}/openzl-native-validation/faults"
 
       - name: Upload native validation diagnostics
         if: always()

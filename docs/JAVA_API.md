@@ -71,6 +71,17 @@ while retaining the loaded bundle. `close()` releases both. A provider shared
 across compressor instances must support concurrent calls; its returned array
 must remain stable for the duration of the decoding call.
 
+## Schema-aware Protobuf conversion
+
+Generic field-stream conversions to OpenZL or JSON require every populated field
+of the input to be representable by the registered descriptor. Development builds
+reject unknown fields and populated extensions, including nested fields and
+unknown fields in serialized map entries. They report the offending field number
+instead of silently dropping it. Protobuf-to-Protobuf conversion validates and
+preserves the original wire bytes. For lossless forwarding across schema revisions,
+compress the original byte array with `OpenZLCompressor` until both peers agree
+on the schema. This does not impose a new constraint on raw-byte compression.
+
 ## Protobuf dictionary candidates
 
 Given your registered schema descriptor and protobuf-wire sample arrays:
