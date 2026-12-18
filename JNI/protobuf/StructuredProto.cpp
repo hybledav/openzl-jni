@@ -104,6 +104,8 @@ ZL_ClusteringConfig_TypeSuccessor makeStructuredFieldSuccessor(const google::pro
 void collectStructuredFieldClusters(
         const google::protobuf::Descriptor* descriptor,
         uint32_t pathHash,
+        const std::string& path,
+        std::unordered_map<int, std::string>& fieldPathsByTag,
         std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>>& taggedClusters,
         std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth>& ancestors,
         size_t depth,
@@ -126,23 +128,30 @@ void collectStructuredFieldClusters(
         }
         --remainingPaths;
         const auto* field = descriptor->field(i);
+        auto fieldPath = path + "." + std::string(field->name());
         if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
             collectStructuredFieldClusters(
                     field->message_type(),
                     structuredExtendPathHash(pathHash, static_cast<uint32_t>(field->number())),
+                    fieldPath,
+                    fieldPathsByTag,
                     taggedClusters,
                     ancestors,
                     depth + 1,
                     remainingPaths);
             continue;
         }
-        taggedClusters.emplace_back(
-                structuredFieldTag(pathHash, static_cast<uint32_t>(field->number())),
-                makeStructuredFieldSuccessor(field));
+        const int tag = structuredFieldTag(pathHash, static_cast<uint32_t>(field->number()));
+        const auto [existing, inserted] = fieldPathsByTag.emplace(tag, std::move(fieldPath));
+        if (!inserted) {
+            throw std::invalid_argument("Structured protobuf field tag collision " + std::to_string(tag)
+                    + " between " + existing->second + " and " + path + "." + std::string(field->name()));
+        }
+        taggedClusters.emplace_back(tag, makeStructuredFieldSuccessor(field));
     }
 }
 
-openzl::Compressor createStructuredCompressor(
+std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>> structuredFieldClusters(
         const google::protobuf::Descriptor* descriptor)
 {
     std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>> taggedClusters;
@@ -154,9 +163,15 @@ openzl::Compressor createStructuredCompressor(
     taggedClusters.emplace_back(kStructuredFieldLengthTag, controlSuccessor);
     std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth> ancestors{};
     size_t remainingPaths = kMaxStructuredFieldPaths;
-    collectStructuredFieldClusters(
-            descriptor, kStructuredRootPathHash, taggedClusters, ancestors, 0, remainingPaths);
+    std::unordered_map<int, std::string> fieldPathsByTag;
+    collectStructuredFieldClusters(descriptor, kStructuredRootPathHash, std::string(descriptor->full_name()),
+            fieldPathsByTag, taggedClusters, ancestors, 0, remainingPaths);
+    return taggedClusters;
+}
 
+openzl::Compressor createStructuredCompressor(const google::protobuf::Descriptor* descriptor)
+{
+    auto taggedClusters = structuredFieldClusters(descriptor);
     openzl::Compressor compressor;
     auto ace = ZL_Compressor_buildACEGraph(compressor.get());
     const ZL_GraphID successors[1] = { ace };
@@ -407,12 +422,15 @@ bool tryAssignStructuredControl(StructuredDecodedFrame& frame, std::unique_ptr<S
     }
     switch (stripStructuredControlHeader(*cursor)) {
         case kStructuredControlFieldIds:
+            if (frame.fieldIds) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldIds = std::move(cursor);
             return true;
         case kStructuredControlFieldTypes:
+            if (frame.fieldTypes) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldTypes = std::move(cursor);
             return true;
         case kStructuredControlFieldLengths:
+            if (frame.fieldLengths) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldLengths = std::move(cursor);
             return true;
         default:
@@ -623,15 +641,20 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
         int tag = *metadata;
         if (tag == kStructuredFieldIdTag) {
             stripStructuredControlHeader(*cursor);
+            if (frame.fieldIds) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldIds = std::move(cursor);
         } else if (tag == kStructuredFieldTypeTag) {
             stripStructuredControlHeader(*cursor);
+            if (frame.fieldTypes) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldTypes = std::move(cursor);
         } else if (tag == kStructuredFieldLengthTag) {
             stripStructuredControlHeader(*cursor);
+            if (frame.fieldLengths) throw std::runtime_error("Structured protobuf frame contains duplicate control stream");
             frame.fieldLengths = std::move(cursor);
         } else {
-            frame.values.emplace(tag, std::move(cursor));
+            if (!frame.values.emplace(tag, std::move(cursor)).second) {
+                throw std::runtime_error("Structured protobuf frame contains duplicate field tag " + std::to_string(tag));
+            }
         }
     }
     if (!frame.fieldIds || !frame.fieldTypes || !frame.fieldLengths) {
@@ -774,6 +797,11 @@ struct StructuredWireFrame {
 
 
 } // namespace
+
+void validateStructuredProtoSchema(const google::protobuf::Descriptor& descriptor)
+{
+    (void)structuredFieldClusters(&descriptor);
+}
 
 std::vector<openzl::Input> makeStructuredProtoInputs(StructuredProtoBuffers& buffers)
 {

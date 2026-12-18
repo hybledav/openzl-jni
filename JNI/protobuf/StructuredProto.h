@@ -17,6 +17,9 @@
 
 namespace openzl::protobuf {
 
+// Reject schema-wide tag collisions, recursion and excessive field paths before selecting structured layout.
+void validateStructuredProtoSchema(const google::protobuf::Descriptor& descriptor);
+
 struct StructuredProtoBuffer {
     const unsigned char* address = nullptr;
     size_t size = 0;

@@ -370,7 +370,11 @@ public final class OpenZLStructuredProtoInputs {
     private FieldStream fieldStream(int fieldTag, ValueKind kind) {
         for (int i = 0; i < fieldCount; i++) {
             FieldStream stream = fields[i];
-            if (stream.tag == fieldTag && stream.kind == kind.code) {
+            if (stream.tag == fieldTag) {
+                if (stream.kind != kind.code) {
+                    throw new IllegalArgumentException("Structured protobuf field tag " + fieldTag
+                            + " has conflicting value types");
+                }
                 return stream;
             }
         }

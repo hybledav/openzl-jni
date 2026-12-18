@@ -61,6 +61,7 @@ class TestStructuredProtoDecode {
     @Test
     void distinguishesLayoutMismatchFromCorruptionAndReconstructionFailure() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
         var input = new OpenZLStructuredProtoInputs();
         int tag = OpenZLStructuredProtoInputs.fieldTag(OpenZLStructuredProtoInputs.rootPathHash(), 2);
         input.writeBytesField(2, tag, ByteString.copyFrom(PAYLOAD));

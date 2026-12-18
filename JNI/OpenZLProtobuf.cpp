@@ -16,6 +16,7 @@
 #include <string>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "google/protobuf/descriptor.h"
@@ -783,6 +784,18 @@ public:
         return findDescriptorLocked(type) != nullptr;
     }
 
+    bool hasStructuredType(const std::string& type)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (validatedStructuredTypes_.count(type) != 0) return true;
+        const auto* descriptor = findDescriptorLocked(type);
+        if (descriptor == nullptr) return false;
+        // Descriptor registrations are immutable, so the result remains valid for this process.
+        openzl::protobuf::validateStructuredProtoSchema(*descriptor);
+        validatedStructuredTypes_.insert(type);
+        return true;
+    }
+
     const google::protobuf::Descriptor* descriptor(const std::string& type)
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -893,6 +906,7 @@ private:
     }
 
     std::mutex mutex_;
+    std::unordered_set<std::string> validatedStructuredTypes_;
     PublishedDescriptorDatabase file_db_;
     google::protobuf::DescriptorPoolDatabase generated_db_;
     google::protobuf::MergedDescriptorDatabase merged_db_;
@@ -1849,7 +1863,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         return nullptr;
     }
 
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -1888,7 +1902,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtob
         return 0;
     }
 
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return 0;
     }
@@ -1958,7 +1972,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         return nullptr;
     }
 
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -1974,7 +1988,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
 {
     auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) return nullptr;
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -1991,7 +2005,7 @@ jbyteArray reconstructStructuredPayload(JNIEnv* env, jlong address, jstring mess
 {
     auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) return nullptr;
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -2044,7 +2058,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     if (env->ExceptionCheck()) {
         return nullptr;
     }
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -2121,7 +2135,7 @@ static jobjectArray trainStructured(
     if (env->ExceptionCheck()) {
         return nullptr;
     }
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
@@ -2245,7 +2259,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     if (env->ExceptionCheck()) {
         return nullptr;
     }
-    if (!DescriptorRegistry::instance().hasType(typeName)) {
+    if (!DescriptorRegistry::instance().hasStructuredType(typeName)) {
         throwIllegalArgument(env, "Unknown protobuf message type: " + typeName);
         return nullptr;
     }
