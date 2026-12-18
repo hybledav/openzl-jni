@@ -292,16 +292,37 @@ struct UnrepresentableField {
     bool extension;
 };
 
+bool checkMapEntryFields(google::protobuf::io::CodedInputStream& input,
+        const google::protobuf::Descriptor& descriptor, int groupField,
+        std::optional<UnrepresentableField>& unsupported);
+
+void inspectSerializedMapFields(std::string_view wire,
+        const google::protobuf::Descriptor& descriptor,
+        std::optional<UnrepresentableField>& unsupported)
+{
+    if (wire.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("Protobuf wire payload exceeds the validation size limit");
+    }
+    google::protobuf::io::CodedInputStream input(
+            reinterpret_cast<const uint8_t*>(wire.data()), static_cast<int>(wire.size()));
+    if (!checkMapEntryFields(input, descriptor, 0, unsupported) && !unsupported) {
+        throw std::invalid_argument("Unable to verify protobuf map entry fields");
+    }
+}
+
 // The generic field streams cannot carry unknown field values and their reader
 // resolves fields by number using the message descriptor, excluding extensions.
 // Check the entire populated message before collecting or producing those streams.
+// JSON additionally expands Any.value according to its type URL. The separate
+// template instantiation leaves the ordinary OpenZL traversal unchanged.
+template <bool expandJsonAny = false>
 std::optional<UnrepresentableField> findUnrepresentableField(
         const google::protobuf::Message& message, bool* containsMapEntries = nullptr, int depth = 0)
 {
     // Raw protobuf parsing has its own recursion limit. Bound this walk as well
     // for messages produced by a legacy OpenZL decoder.
     if (depth > 100) {
-        throw std::length_error("Protobuf message nesting exceeds the validation limit");
+        throw std::invalid_argument("Protobuf message nesting exceeds the validation limit");
     }
     const auto* descriptor = message.GetDescriptor();
     const auto* reflection = message.GetReflection();
@@ -320,6 +341,53 @@ std::optional<UnrepresentableField> findUnrepresentableField(
         }
     }
 
+    if constexpr (expandJsonAny) {
+        if (descriptor->full_name() == "google.protobuf.Any") {
+            using Field = google::protobuf::FieldDescriptor;
+            const auto* typeField = descriptor->FindFieldByNumber(1);
+            const auto* valueField = descriptor->FindFieldByNumber(2);
+            if (!typeField || !valueField || typeField->type() != Field::TYPE_STRING
+                    || valueField->type() != Field::TYPE_BYTES
+                    || typeField->is_repeated() || valueField->is_repeated()) {
+                throw std::invalid_argument("Invalid google.protobuf.Any descriptor");
+            }
+            const auto typeUrl = reflection->GetString(message, typeField);
+            std::string scratch;
+            const auto& wire = reflection->GetStringReference(message, valueField, &scratch);
+            if (typeUrl.empty() && wire.empty()) {
+                return std::nullopt;
+            }
+            // Match Protobuf's JSON type lookup: resolve the suffix after the last
+            // slash in the same descriptor pool used for the containing Any.
+            const auto slash = typeUrl.rfind('/');
+            if (slash == std::string::npos || slash == 0) {
+                throw std::invalid_argument("Invalid type URL in google.protobuf.Any");
+            }
+            const auto* embeddedDescriptor =
+                    descriptor->file()->pool()->FindMessageTypeByName(typeUrl.substr(slash + 1));
+            if (!embeddedDescriptor) {
+                throw std::invalid_argument("Unregistered embedded type in google.protobuf.Any");
+            }
+            google::protobuf::DynamicMessageFactory factory;
+            const auto* prototype = factory.GetPrototype(embeddedDescriptor);
+            if (!prototype || wire.size() > static_cast<size_t>(std::numeric_limits<int>::max())) {
+                throw std::invalid_argument("Unable to validate embedded type in google.protobuf.Any");
+            }
+            std::unique_ptr<google::protobuf::Message> embedded(prototype->New());
+            if (!embedded->ParseFromArray(wire.data(), static_cast<int>(wire.size()))) {
+                throw std::invalid_argument("Invalid embedded protobuf payload in google.protobuf.Any");
+            }
+            bool embeddedHasMaps = false;
+            auto unsupported = findUnrepresentableField<true>(*embedded, &embeddedHasMaps, depth + 1);
+            // The protobuf map parser may discard unknown wire fields before
+            // reflection sees them. Scan the embedded original wire too.
+            if (!unsupported && embeddedHasMaps && !wire.empty()) {
+                inspectSerializedMapFields(wire, *embeddedDescriptor, unsupported);
+            }
+            return unsupported;
+        }
+    }
+
     for (int i = 0; i < descriptor->field_count(); ++i) {
         const auto* field = descriptor->field(i);
         if (field->cpp_type() != google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
@@ -331,12 +399,12 @@ std::optional<UnrepresentableField> findUnrepresentableField(
                 *containsMapEntries = true;
             }
             for (int index = 0; index < count; ++index) {
-                auto unsupported = findUnrepresentableField(
+                auto unsupported = findUnrepresentableField<expandJsonAny>(
                         reflection->GetRepeatedMessage(message, field, index), containsMapEntries, depth + 1);
                 if (unsupported) return unsupported;
             }
         } else if (reflection->HasField(message, field)) {
-            auto unsupported = findUnrepresentableField(
+            auto unsupported = findUnrepresentableField<expandJsonAny>(
                     reflection->GetMessage(message, field), containsMapEntries, depth + 1);
             if (unsupported) return unsupported;
         }
@@ -392,25 +460,26 @@ bool checkMapEntryFields(google::protobuf::io::CodedInputStream& input,
 }
 
 bool requireRepresentableFields(JNIEnv* env, const google::protobuf::Message& message,
-        std::string_view originalProto = {})
+        std::string_view originalProto = {}, bool expandJsonAny = false)
 {
-    bool containsMapEntries = false;
-    auto unsupported = findUnrepresentableField(message, &containsMapEntries);
-    if (!unsupported && containsMapEntries && !originalProto.empty()) {
-        google::protobuf::io::CodedInputStream input(
-                reinterpret_cast<const uint8_t*>(originalProto.data()),
-                static_cast<int>(originalProto.size()));
-        if (!checkMapEntryFields(input, *message.GetDescriptor(), 0, unsupported) && !unsupported) {
-            throwIllegalArgument(env, "Unable to verify protobuf map entry fields");
-            return false;
+    try {
+        bool containsMapEntries = false;
+        auto unsupported = expandJsonAny
+                ? findUnrepresentableField<true>(message, &containsMapEntries)
+                : findUnrepresentableField(message, &containsMapEntries);
+        if (!unsupported && containsMapEntries && !originalProto.empty()) {
+            inspectSerializedMapFields(originalProto, *message.GetDescriptor(), unsupported);
         }
+        if (!unsupported) return true;
+        throwIllegalArgument(env, "Protobuf field " + std::to_string(unsupported->number)
+                + " in " + std::string(unsupported->messageType->full_name())
+                + (unsupported->extension ? " is an extension" : " is unknown")
+                + " and cannot be preserved by this conversion");
+        return false;
+    } catch (const std::invalid_argument& ex) {
+        throwIllegalArgument(env, ex.what());
+        return false;
     }
-    if (!unsupported) return true;
-    throwIllegalArgument(env, "Protobuf field " + std::to_string(unsupported->number)
-            + " in " + std::string(unsupported->messageType->full_name())
-            + (unsupported->extension ? " is an extension" : " is unknown")
-            + " and cannot be preserved by this conversion");
-    return false;
 }
 
 std::string serialiseMessage(
@@ -1431,7 +1500,8 @@ jbyteArray convertPayload(JNIEnv* env,
         }
         const auto originalProto = inProto == Protocol::Proto
                 ? std::string_view(static_cast<const char*>(payloadPtr), payloadLength) : std::string_view{};
-        if (outProto != Protocol::Proto && !requireRepresentableFields(env, message, originalProto)) {
+        if (outProto != Protocol::Proto
+                && !requireRepresentableFields(env, message, originalProto, outProto == Protocol::Json)) {
             return nullptr;
         }
         if (serializerEntry != nullptr && outProto == Protocol::Zl) {
@@ -1526,7 +1596,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
             return makeByteArray(env, inputBytes);
         }
         if (out != Protocol::Proto && !requireRepresentableFields(env, message,
-                in == Protocol::Proto ? std::string_view(inputBytes) : std::string_view{})) return nullptr;
+                in == Protocol::Proto ? std::string_view(inputBytes) : std::string_view{},
+                out == Protocol::Json)) return nullptr;
         const auto result = serialiseMessage(env, out, message, context.serializer);
         if (env->ExceptionCheck()) return nullptr;
         return makeByteArray(env, result);
@@ -1670,7 +1741,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         if (outProto == Protocol::Proto) {
             return copyByteArrayToJava(env, payloadPtr, static_cast<size_t>(length));
         }
-        if (!requireRepresentableFields(env, message, std::string_view(payloadPtr, length))) {
+        if (!requireRepresentableFields(env, message, std::string_view(payloadPtr, length),
+                outProto == Protocol::Json)) {
             return nullptr;
         }
         if (serializerEntry != nullptr && outProto == Protocol::Zl) {
@@ -2304,7 +2376,8 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
                         .count());
 
         if (outProto != Protocol::Proto
-                && !requireRepresentableFields(env, message, std::string_view(payloadPtr, length))) {
+                && !requireRepresentableFields(env, message, std::string_view(payloadPtr, length),
+                outProto == Protocol::Json)) {
             return 0;
         }
         if (serializerEntry != nullptr && outProto == Protocol::Zl) {

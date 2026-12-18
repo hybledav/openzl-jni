@@ -21,9 +21,12 @@ import java.util.WeakHashMap;
  * The generic OpenZL field streams cannot carry unknown fields or reconstruct
  * populated Protobuf extensions. Conversion to OpenZL or JSON and generic graph
  * training reject these fields, including those in nested messages, with
- * {@link IllegalArgumentException}. Protobuf-to-Protobuf conversion validates
- * and returns the original wire bytes. Use raw-byte compression to compress
- * unknown fields or extensions without a matching representation.
+ * {@link IllegalArgumentException}. JSON conversion also checks messages
+ * packed inside {@code google.protobuf.Any} before expanding them through their type URL.
+ * OpenZL conversion preserves Any's value bytes without expanding them.
+ * Protobuf-to-Protobuf conversion validates and returns the original wire bytes.
+ * Use raw-byte compression to compress unknown fields or extensions without
+ * a matching representation.
  */
 public final class OpenZLProtobuf {
     private OpenZLProtobuf() {}

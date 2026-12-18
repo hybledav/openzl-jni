@@ -77,7 +77,10 @@ Generic field-stream conversions to OpenZL or JSON require every populated field
 of the input to be representable by the registered descriptor. Development builds
 reject unknown fields and populated extensions, including nested fields and
 unknown fields in serialized map entries. They report the offending field number
-instead of silently dropping it. Protobuf-to-Protobuf conversion validates and
+instead of silently dropping it. JSON conversion also validates the embedded message
+of each populated `google.protobuf.Any` before expanding its type URL, including
+embedded unknown fields and malformed wire payloads. OpenZL field streams preserve
+the Any value as bytes. Protobuf-to-Protobuf conversion validates and
 preserves the original wire bytes. For lossless forwarding across schema revisions,
 compress the original byte array with `OpenZLCompressor` until both peers agree
 on the schema. This does not impose a new constraint on raw-byte compression.
