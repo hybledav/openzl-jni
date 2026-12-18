@@ -459,6 +459,20 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getPa
     return 0;
 }
 
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getEffectiveFormatVersionNative(
+        JNIEnv* env, jobject obj) try
+{
+    auto* state = getState(env, obj);
+    if (!ensureState(state, "getFormatVersion")) return 0;
+    const int contextVersion = ZL_CCtx_getParameter(state->cctx, ZL_CParam_formatVersion);
+    if (contextVersion != 0) return contextVersion;
+    const int compressorVersion = state->compressor.getParameter(openzl::CParam::FormatVersion);
+    return compressorVersion != 0 ? compressorVersion : ZL_getDefaultEncodingVersion();
+} catch (...) {
+    translateOpenZLException(env, "getFormatVersion");
+    return 0;
+}
+
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLCompressor_serialize(JNIEnv* env, jobject obj) try
 {
     auto* state = getState(env, obj);
@@ -671,7 +685,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDa
         return;
     }
 
-    if (arenaOrdinal < 0) {
+    if (arenaOrdinal < 0 || arenaOrdinal > 1) {
         throwNew(env, JniRefs().illegalArgumentException, "arenaOrdinal");
         return;
     }
@@ -689,8 +703,20 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setDa
         throwIllegalState(env, message);
         return;
     }
+    state->usesStackArena = (type == ZL_DataArenaType_stack);
 } catch (...) {
     translateOpenZLException(env, "setDataArena");
+}
+
+extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_getDataArenaNative(
+        JNIEnv* env, jobject obj) try
+{
+    auto* state = getState(env, obj);
+    if (!ensureState(state, "getDataArena")) return 0;
+    return state->usesStackArena ? 1 : 0;
+} catch (...) {
+    translateOpenZLException(env, "getDataArena");
+    return 0;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_listProfilesNative(JNIEnv* env,

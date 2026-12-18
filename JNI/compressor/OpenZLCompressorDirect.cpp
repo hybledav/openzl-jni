@@ -27,7 +27,6 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
     if (!ensureState(state, "compress")) {
         return -1;
     }
-    state->compressionWarningsVisible = true;
 
     if (!ensureDirectRange(env, src, srcPos, srcLen, "src")) {
         return -1;
@@ -49,11 +48,13 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
         return -1;
     }
 
+    state->compressionWarningsVisible = false;
     ZL_Report result = ZL_CCtx_compress(state->cctx,
             dstPtr,
             static_cast<size_t>(dstLen),
             srcPtr,
             static_cast<size_t>(srcLen));
+    state->compressionWarningsVisible = !ZL_isError(result);
     if (ZL_isError(result)) {
         std::fprintf(stderr, "ZL_CCtx_compress failed: error code %ld\n",
                 (long)ZL_RES_code(result));
@@ -82,7 +83,6 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
     if (!ensureState(state, "decompress")) {
         return -1;
     }
-    state->decompressionWarningsVisible = true;
 
     if (!ensureDirectRange(env, src, srcPos, srcLen, "src")) {
         return -1;
@@ -104,11 +104,13 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
         return -1;
     }
 
+    state->decompressionWarningsVisible = false;
     ZL_Report result = ZL_DCtx_decompress(state->dctx,
             dstPtr,
             static_cast<size_t>(dstLen),
             srcPtr,
             static_cast<size_t>(srcLen));
+    state->decompressionWarningsVisible = !ZL_isError(result);
     if (ZL_isError(result)) {
         std::fprintf(stderr,
                 "ZL_DCtx_decompress failed: error code %ld, input size %ld, output buffer size %ld\n",

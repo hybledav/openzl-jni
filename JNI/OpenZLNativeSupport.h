@@ -47,6 +47,7 @@ struct NativeState {
     ScratchBuffer outputScratch;
     std::unique_ptr<openzl::FatBundleDictLoader> dictionaryLoader;
     size_t tryGraphCacheBudget = 0;
+    bool usesStackArena = false;
     // Warning storage belongs to reusable upstream contexts. Hide warnings from
     // an earlier owner or session until this owner performs the relevant operation.
     bool compressionWarningsVisible = false;

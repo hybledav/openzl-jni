@@ -20,7 +20,6 @@ jbyteArray compressNumeric(JNIEnv* env, jobject obj, Array data, const char* ope
     if (!ensureState(state, operation)) {
         return nullptr;
     }
-    state->compressionWarningsVisible = true;
     if (data == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "data");
         return nullptr;
@@ -49,7 +48,9 @@ jbyteArray compressNumeric(JNIEnv* env, jobject obj, Array data, const char* ope
         if (!typedRef) {
             throw std::bad_alloc();
         }
+        state->compressionWarningsVisible = false;
         report = ZL_CCtx_compressTypedRef(state->cctx, scratch.data(), bound, typedRef.get());
+        state->compressionWarningsVisible = !ZL_isError(report);
     }
 
     if (ZL_isError(report)) {
@@ -71,7 +72,6 @@ Array decompressNumeric(JNIEnv* env, jobject obj, jbyteArray src, const char* op
     if (!ensureState(state, operation)) {
         return nullptr;
     }
-    state->decompressionWarningsVisible = true;
     if (src == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "compressed");
         return nullptr;
@@ -94,8 +94,10 @@ Array decompressNumeric(JNIEnv* env, jobject obj, jbyteArray src, const char* op
         const size_t elementCapacity = std::max<size_t>(1, ZL_RES_value(sizeReport) / sizeof(Element));
         checkedJavaArraySize(elementCapacity);
         buffer.resize(elementCapacity);
+        state->decompressionWarningsVisible = false;
         report = ZL_DCtx_decompressTyped(state->dctx, &info, buffer.data(), buffer.size() * sizeof(Element),
                 source.get(), len);
+        state->decompressionWarningsVisible = !ZL_isError(report);
     }
 
     if (ZL_isError(report)) {

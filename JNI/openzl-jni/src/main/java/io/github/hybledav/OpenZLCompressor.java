@@ -350,8 +350,9 @@ public class OpenZLCompressor implements AutoCloseable {
     }
 
     /**
-     * Sets the frame format used for subsequent compression. Use 24 for
-     * readers running OpenZL 0.2.0, or 0 to restore the native default.
+     * Sets the compressor-level frame format. Use 24 for readers running OpenZL 0.2.0,
+     * or 0 to restore the native default. A format set in {@link CompressionOptions}
+     * takes precedence until the context options are changed or reset.
      *
      * @throws IllegalArgumentException if the native library rejects the version
      */
@@ -360,11 +361,13 @@ public class OpenZLCompressor implements AutoCloseable {
         setParameter(CPARAM_FORMAT_VERSION, version);
     }
 
-    /** Returns the frame format version used for compression. */
+    /** Returns the effective frame format version, including any context override. */
     public int getFormatVersion() {
         ensureOpen();
-        return getParameter(CPARAM_FORMAT_VERSION);
+        return getEffectiveFormatVersionNative();
     }
+
+    private native int getEffectiveFormatVersionNative();
 
     public int compress(byte[] input, byte[] output) {
         Objects.requireNonNull(output, "output");
@@ -596,13 +599,21 @@ public class OpenZLCompressor implements AutoCloseable {
         STACK
     }
 
+    /** Selects the data arena for this compressor. The selection survives reset(). */
     public void setDataArena(OpenZLDataArena arena) {
         ensureOpen();
         Objects.requireNonNull(arena, "arena");
         setDataArenaNative(arena.ordinal());
     }
 
+    /** Returns the current data arena. Each new compressor starts with the heap arena. */
+    public OpenZLDataArena getDataArena() {
+        ensureOpen();
+        return OpenZLDataArena.values()[getDataArenaNative()];
+    }
+
     private native void setDataArenaNative(int arenaOrdinal);
+    private native int getDataArenaNative();
     private static native String[] listProfilesNative();
 
     public static String[] listProfiles() {

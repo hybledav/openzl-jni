@@ -269,6 +269,10 @@ void recycleState(NativeState* rawState) noexcept
         state->compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
         state->compressor.setParameter(openzl::CParam::CompressionLevel, ZL_COMPRESSIONLEVEL_DEFAULT);
         state->reset();
+        if (state->usesStackArena) {
+            openzl::unwrap(ZL_CCtx_setDataArena(state->cctx, ZL_DataArenaType_heap));
+            state->usesStackArena = false;
+        }
         if (!tlsCachedState) {
             tlsCachedState = std::move(state);
         } else {

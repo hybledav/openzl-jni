@@ -250,4 +250,5 @@ For example, enabling permissive compression can turn a graph/type mismatch
 into a successful fallback plus a warning. Each warning has `errorCode()`,
 `message()` and `nativeContext()`. Snapshots remain valid across later operations
 and close. A new or reset instance returns no previous owner's/session's
-warnings. Inspect warnings before another operation invalidates native storage.
+warnings. Argument rejection before codec execution cannot expose warnings from
+an earlier owner or session. A failed codec operation invalidates its context's warning snapshot.
