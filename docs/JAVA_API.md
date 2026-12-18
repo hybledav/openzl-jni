@@ -1,8 +1,10 @@
 # OpenZL JNI Java API
 
-This guide covers the Java API in OpenZL JNI 0.3.0-3. Start with the
-[installation and quick start](../README.md), then use the examples below
-to configure codecs, train compressors, and save dictionary bundles.
+This guide tracks the Java API in the current development checkout. It includes
+changes planned for JNI 0.3.0-4 that are unavailable in the published 0.3.0-3
+release. For published examples, use the [release documentation](https://hybledav.github.io/openzl-jni/).
+Build Java and native artifacts from the same checkout using the
+[development instructions](../CONTRIBUTING.md) to use the APIs below.
 
 ## Optional codec-output caching
 

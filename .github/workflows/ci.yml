@@ -214,6 +214,24 @@ jobs:
             -Dplatform.classifier=${{ matrix.classifier }} \
             -Dgpg.skip=true -DskipTests clean package
 
+      - name: Validate published Java guide and Python regressions
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          # Update these coordinates and checksums with the published guide.
+          release=0.3.0-3
+          grep -F "Published Maven release $release" docs/index.html
+          folder="$RUNNER_TEMP/published-guide"
+          mkdir -p "$folder"
+          base="https://repo.maven.apache.org/maven2/io/github/hybledav/openzl-jni/$release"
+          curl --fail --silent --show-error --retry 3 "$base/openzl-jni-$release.jar" -o "$folder/java.jar"
+          curl --fail --silent --show-error --retry 3 "$base/openzl-jni-$release-linux_amd64.jar" -o "$folder/native.jar"
+          printf '%s  %s\n' e19841e6cf179035776aa6b7b239b2820b91f9179acd07571e99fe20e2845c8a "$folder/java.jar" | sha256sum --check
+          printf '%s  %s\n' 16fd91f138f24cc4cfbb1268611a0991c8132a445dde0c23acc608ad4c2a2585 "$folder/native.jar" | sha256sum --check
+          protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
+          python3 scripts/validate_public_examples.py --classpath "$folder/java.jar:$folder/native.jar:$protobuf" --run
+
       - name: Verify packaged JNI exports
         shell: bash
         run: |
