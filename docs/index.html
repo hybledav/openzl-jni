@@ -490,7 +490,7 @@ try (OpenZLCompressor compressor = new OpenZLCompressor()) {
               <tr><td><code>FSE</code></td><td>Finite State Entropy.</td></tr>
               <tr><td><code>HUFFMAN</code></td><td>Huffman-only entropy stage.</td></tr>
               <tr><td><code>ENTROPY</code></td><td>Generic entropy coding.</td></tr>
-              <tr><td><code>CONSTANT</code></td><td>Requires a nonempty stream of exactly one repeated value.</td></tr>
+              <tr><td><code>CONSTANT</code></td><td>Requires a nonempty stream of exactly one repeated value; use <code>GENERIC</code> for varying values. The frame layer also supports empty payloads.</td></tr>
               <tr><td><code>TRANSFORMER_NUMERIC</code></td><td>Neural selection of numeric compression graphs.</td></tr>
             </tbody>
           </table>

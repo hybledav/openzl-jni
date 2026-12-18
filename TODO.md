@@ -51,4 +51,4 @@
 ## Build & packaging
 - [x] Cross-platform native classifiers via CI
 - [x] JNI packaging with classifier jars
-- [x] Automated publish pipeline to Maven Central
+- [x] Manually dispatched CI pipeline for signing and staging Maven Central packages for approval

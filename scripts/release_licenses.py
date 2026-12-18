@@ -225,7 +225,15 @@ def main():
     elif args.command == "windows-runtime":
         stage_runtime(args.compiler_file, args.destination)
     elif args.command == "prepare-publish":
-        verify_archives(REPO / "JNI/openzl-jni/target", args.version, None)
+        target = REPO / "JNI/openzl-jni/target"
+        verify_archives(target, args.version, None)
+        manifests = os.environ.get("OPENZL_TESTED_RELEASE_MANIFESTS")
+        if manifests:
+            from release_payloads import verify_release_payloads
+            verify_release_payloads(target, Path(manifests), args.version,
+                                    os.environ["GITHUB_SHA"], os.environ["GITHUB_RUN_ID"])
+        elif os.environ.get("GITHUB_ACTIONS") == "true" or os.environ.get("REPLACE_DEPLOYMENT"):
+            raise ValueError("Publishing requires the tested stripped platform payload manifests")
         previous = os.environ.get("REPLACE_DEPLOYMENT")
         if previous:
             drop_deployment(previous, args.version)

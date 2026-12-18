@@ -48,6 +48,8 @@ jobs:
               raise SystemExit(f"{branch} does not match the Maven version {version}")
 
           if os.environ["STAGE_RELEASE"] == "true":
+              if os.environ.get("GITHUB_REF") != f"refs/heads/release/openzl-jni-{version}":
+                  raise SystemExit(f"Stage releases from the approved release/openzl-jni-{version} branch")
               upstream, release = match.groups()
               metadata_url = (
                   "https://repo.maven.apache.org/maven2/"
@@ -196,7 +198,7 @@ jobs:
 
       - name: Test standalone benchmarks and utilities
         if: runner.os == 'Linux'
-        run: mvn -ntp -f JNI/pom.xml -pl openzl-bench -am -Dtest=SaoDataLoaderTest,BenchmarkRunnerTest -Dsurefire.failIfNoSpecifiedTests=false test
+        run: mvn -ntp -f JNI/pom.xml -pl openzl-bench -am -Dgpg.skip=true test
 
       - name: Package classifier (with tests)
         if: matrix.run-tests == true
@@ -219,6 +221,7 @@ jobs:
         shell: bash
         run: |
           python3 -m unittest discover -s scripts/tests -p 'test_*.py'
+          python3 -m unittest discover -s JNI/scripts -p 'test_*.py'
           # Update these coordinates and checksums with the published guide.
           release=0.3.0-3
           grep -F "Published Maven release $release" docs/index.html
@@ -378,13 +381,24 @@ jobs:
           python3 scripts/check_jni_exports.py --native-jar "${test_jar}"
           python3 scripts/validate_native.py --base-jar "${base}.jar" \
             --native-jar "${test_jar}" --count 200 --output "${RUNNER_TEMP}/openzl-stripped-validation"
+          python3 scripts/release_payloads.py --base-jar "${base}.jar" \
+            --classifier-jar "${test_jar}" --classifier "${CLASSIFIER}" \
+            --version "${ARTIFACT_VERSION}" --output "${central}/tested-payload.json"
+
+      - name: Upload tested stripped payload manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: openzl-jni-tested-payload-${{ matrix.classifier }}
+          path: ${{ runner.temp }}/central-native/tested-payload.json
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload stripped Maven Central resources
         if: github.event_name == 'workflow_dispatch' && inputs.stage_release
         uses: actions/upload-artifact@v4
         with:
           name: openzl-jni-central-${{ matrix.classifier }}
-          path: ${{ runner.temp }}/central-native/lib/${{ matrix.classifier }}/
+          path: ${{ runner.temp }}/central-native/
           if-no-files-found: error
           retention-days: 7
 
@@ -554,13 +568,14 @@ jobs:
           for classifier in "${classifiers[@]}"; do
             dest="JNI/openzl-jni/src/main/resources/lib/${classifier}"
             mkdir -p "${dest}"
-            src_dir="release-artifacts/openzl-jni-central-${classifier}"
+            src_dir="release-artifacts/openzl-jni-central-${classifier}/lib/${classifier}"
             if [ ! -d "${src_dir}" ]; then
               echo "Missing stripped Maven Central resources for ${classifier}"
               exit 1
             fi
             cp -R "${src_dir}/." "${dest}/"
           done
+          export OPENZL_TESTED_RELEASE_MANIFESTS="$PWD/release-artifacts"
           mvn --batch-mode -ntp -f JNI/openzl-jni/pom.xml \
             -DskipTests \
             -Dgpg.passphraseServerId= \
@@ -580,6 +595,7 @@ jobs:
             mkdir -p release-packages/${classifier}
             cp JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-${classifier}.jar release-packages/${classifier}/
             cp JNI/openzl-jni/target/openzl-jni-${ARTIFACT_VERSION}-${classifier}.jar.asc release-packages/${classifier}/ || true
+            cp "release-artifacts/openzl-jni-central-${classifier}/tested-payload.json" "release-packages/${classifier}/"
             cp LICENSE release-packages/${classifier}/
             cp NOTICE release-packages/${classifier}/
             cp THIRD_PARTY.md release-packages/${classifier}/

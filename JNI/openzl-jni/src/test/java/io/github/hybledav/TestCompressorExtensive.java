@@ -124,6 +124,25 @@ class TestCompressorExtensive {
     }
 
     @Test
+    void constantGraphAcceptsIdenticalValuesAndRejectsAnOutlier() {
+        byte[] repeated = new byte[128];
+        Arrays.fill(repeated, (byte) 7);
+        byte[] outlier = repeated.clone();
+        outlier[outlier.length - 1] = 8;
+        byte[] output = new byte[Math.toIntExact(OpenZLCompressor.maxCompressedSize(repeated.length))];
+        try (OpenZLCompressor c = new OpenZLCompressor(OpenZLGraph.CONSTANT)) {
+            int size = c.compress(repeated, output);
+            assertArrayEquals(repeated, c.decompress(Arrays.copyOf(output, size)));
+            assertThrows(IllegalStateException.class, () -> c.compress(outlier, output));
+            // The frame layer handles an empty payload without running the constant node.
+            size = c.compress(new byte[0], output);
+            assertArrayEquals(new byte[0], c.decompress(Arrays.copyOf(output, size)));
+            size = c.compress(repeated, output);
+            assertArrayEquals(repeated, c.decompress(Arrays.copyOf(output, size)));
+        }
+    }
+
+    @Test
     void contentChecksumRejectsChangedStoredDataAndAllowsNextDecode() {
         byte[] payload = new byte[64];
         new Random(42).nextBytes(payload);

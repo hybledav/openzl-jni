@@ -6,6 +6,7 @@ import java.util.Arrays;
 import java.util.ArrayList;
 import java.util.Random;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /** Deterministic black-box validation of the real JNI library, outside Maven. */
 public class NativeStress {
@@ -142,7 +143,69 @@ public class NativeStress {
         }
     }
 
+    private static void rejectInvalidFrame(OpenZLCompressor decoder, byte[] frame, byte[] original,
+                                           byte[] valid, String fixture) {
+        ByteBuffer src = direct(frame.length);
+        src.put(frame).position(GUARD);
+        ByteBuffer output = direct(original.length);
+        boolean rejected = false;
+        try {
+            decoder.decompress(src, output);
+        } catch (IllegalStateException | IllegalArgumentException expected) {
+            rejected = true;
+        }
+        check(rejected, "Direct decode accepted known-invalid " + fixture);
+        check(src.position() == GUARD && output.position() == GUARD, "Failed decode consumed buffers");
+        guards(src);
+        guards(output);
+
+        byte[] arrayOutput = guarded(original.length);
+        rejected = false;
+        try {
+            decoder.decompress(frame, 0, frame.length, arrayOutput, GUARD, original.length);
+        } catch (IllegalStateException | IllegalArgumentException expected) {
+            rejected = true;
+        }
+        check(rejected, "Array decode accepted known-invalid " + fixture);
+        guards(arrayOutput);
+        check(Arrays.equals(original, decoder.decompress(valid)), "Known-invalid frame poisoned context");
+    }
+
+    private static void knownInvalidFrames(long seed) {
+        byte[] input = new byte[256];
+        new Random(seed).nextBytes(input);
+        try (OpenZLCompressor compressor = new OpenZLCompressor(OpenZLGraph.STORE)) {
+            // Deliberately enable the content checksum while leaving the compressed
+            // checksum off: flipping a verbatim STORE byte preserves the frame
+            // structure and must be caught by content verification.
+            compressor.setCompressionOptions(CompressionOptions.builder()
+                    .compressedChecksum(ParameterSwitch.DISABLED)
+                    .contentChecksum(ParameterSwitch.ENABLED)
+                    .storeOnExpansion(ParameterSwitch.DISABLED).build());
+            compressor.setDecompressionOptions(DecompressionOptions.builder()
+                    .checkCompressedChecksum(ParameterSwitch.DISABLED)
+                    .checkContentChecksum(ParameterSwitch.ENABLED).build());
+            byte[] valid = compressor.compress(input);
+            check(valid != null && Arrays.equals(input, compressor.decompress(valid)), "STORE fixture failed");
+            int offset = 0;
+            while (offset <= valid.length - input.length
+                    && !Arrays.equals(valid, offset, offset + input.length, input, 0, input.length)) {
+                offset++;
+            }
+            check(offset <= valid.length - input.length, "STORE frame did not contain input bytes");
+            byte[] corruptContent = valid.clone();
+            corruptContent[offset + input.length / 2] ^= 1;
+            rejectInvalidFrame(compressor, corruptContent, input, valid, "checksummed content");
+            rejectInvalidFrame(compressor, Arrays.copyOf(valid, valid.length - 1), input, valid, "truncated frame");
+            byte[] invalidMagic = valid.clone();
+            Arrays.fill(invalidMagic, 0, 4, (byte) 0);
+            rejectInvalidFrame(compressor, invalidMagic, input, valid, "invalid header");
+            System.out.println("KNOWN_INVALID_REJECTED fixtures=3 decode_paths=2");
+        }
+    }
+
     private static void malformed(int count, long seed) {
+        knownInvalidFrames(seed);
         Random random = new Random(seed);
         byte[] input = payload(random, 100);
         try (OpenZLCompressor decoder = new OpenZLCompressor()) {
@@ -163,6 +226,8 @@ public class NativeStress {
                 encoder.configureProfile(OpenZLProfile.LZ);
                 corpus.add(encoder.compress(input));
             }
+            int accepted = 0;
+            int rejected = 0;
             for (int iteration = 0; iteration < count; iteration++) {
                 byte[] original = corpus.get(iteration % corpus.size());
                 byte[] mutated;
@@ -174,7 +239,12 @@ public class NativeStress {
                 ByteBuffer src = direct(mutated.length);
                 src.put(mutated).position(GUARD);
                 ByteBuffer output = direct(131072);
-                try { decoder.decompress(src, output); } catch (IllegalStateException | IllegalArgumentException expected) { }
+                try {
+                    decoder.decompress(src, output);
+                    accepted++;
+                } catch (IllegalStateException | IllegalArgumentException expected) {
+                    rejected++;
+                }
                 guards(src); guards(output);
                 try { decoder.inspect(mutated); } catch (IllegalStateException | IllegalArgumentException expected) { }
                 // Never let mutated size fields request an unbounded Java/native
@@ -186,6 +256,7 @@ public class NativeStress {
                 check(Arrays.equals(input, decoder.decompress(valid)), "Failure poisoned the decoder");
                 decoder.reset();
             }
+            System.out.println("MUTATION_RESULTS accepted=" + accepted + " rejected=" + rejected);
         }
     }
 
@@ -203,6 +274,26 @@ public class NativeStress {
 
     private static void trained(int count, long seed) throws Exception {
         TrainedCompressor candidate = dictionary();
+        try (OpenZLCompressor writer = new OpenZLCompressor(); OpenZLCompressor reader = new OpenZLCompressor()) {
+            writer.configureTrained(candidate);
+            reader.setDictionaryBundle(candidate.dictionaryBundle());
+            boolean rejected = false;
+            try {
+                writer.configureTrained(new TrainedCompressor("zstd", new byte[] {1, 2, 3}, candidate.dictionaryBundle()));
+            } catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "Known-invalid serialized graph was accepted");
+            rejected = false;
+            try { reader.setDictionaryBundle(new byte[] {1, 2, 3}); }
+            catch (IllegalArgumentException expected) { rejected = true; }
+            check(rejected, "Known-invalid dictionary bundle was accepted");
+            writer.configureTrained(candidate);
+            reader.setDictionaryBundle(candidate.dictionaryBundle());
+            byte[] data = "valid dictionary recovery".getBytes(StandardCharsets.UTF_8);
+            check(Arrays.equals(data, reader.decompress(writer.compress(data))), "Known-invalid training payload poisoned context");
+            System.out.println("KNOWN_INVALID_TRAINING_REJECTED fixtures=2");
+        }
+        AtomicInteger graphAccepted = new AtomicInteger();
+        AtomicInteger bundleAccepted = new AtomicInteger();
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try {
             Future<?>[] jobs = new Future<?>[8];
@@ -220,12 +311,17 @@ public class NativeStress {
                             check(Arrays.equals(input, reader.decompress(frame)), "Concurrent dictionary round trip failed");
                             byte[] badGraph = candidate.serializedCompressor();
                             badGraph[random.nextInt(badGraph.length)] ^= 0x55;
-                            try { writer.configureTrained(new TrainedCompressor("zstd", badGraph, candidate.dictionaryBundle())); }
-                            catch (IllegalArgumentException expected) { }
+                            try {
+                                writer.configureTrained(new TrainedCompressor("zstd", badGraph, candidate.dictionaryBundle()));
+                                graphAccepted.incrementAndGet();
+                            } catch (IllegalArgumentException expected) { }
                             byte[] badBundle = candidate.dictionaryBundle();
                             if (iteration % 2 == 0) badBundle = Arrays.copyOf(badBundle, iteration % badBundle.length);
                             else badBundle[random.nextInt(badBundle.length)] ^= 0x55;
-                            try { reader.setDictionaryBundle(badBundle); } catch (IllegalArgumentException expected) { }
+                            try {
+                                reader.setDictionaryBundle(badBundle);
+                                bundleAccepted.incrementAndGet();
+                            } catch (IllegalArgumentException expected) { }
                             writer.configureTrained(candidate);
                             reader.setDictionaryBundle(candidate.dictionaryBundle());
                             check(Arrays.equals(input, reader.decompress(writer.compress(input))), "Candidate failure poisoned a context");
@@ -235,6 +331,9 @@ public class NativeStress {
             }
             for (Future<?> job : jobs) job.get();
         } finally { pool.shutdownNow(); }
+        System.out.println("TRAINING_MUTATION_RESULTS graph_accepted=" + graphAccepted.get()
+                + " graph_rejected=" + (count - graphAccepted.get())
+                + " bundle_accepted=" + bundleAccepted.get() + " bundle_rejected=" + (count - bundleAccepted.get()));
     }
 
     private static void boundaries() {
