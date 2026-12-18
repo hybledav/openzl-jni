@@ -170,9 +170,29 @@ bool initJniRefs(JNIEnv* env)
     if (!ensureExceptionClass(env, refs.illegalStateException, "java/lang/IllegalStateException")) {
         return false;
     }
-    if (!ensureExceptionClass(env, refs.outOfMemoryError, "java/lang/OutOfMemoryError")) {
+    if (!ensureExceptionClass(env, refs.outOfMemoryError, "java/lang/OutOfMemoryError")
+            || env->ExceptionCheck()) {
         return false;
     }
+
+    // JNI_OnLoad uses the class loader that loaded the native library. Resolve
+    // the field on its declaring class, never on a caller's runtime subclass.
+    // The local class reference is sufficient; a global reference would retain
+    // the defining class loader indefinitely.
+    jclass compressorClass = env->FindClass("io/github/hybledav/OpenZLCompressor");
+    if (compressorClass == nullptr) {
+        return false;
+    }
+    if (env->ExceptionCheck()) {
+        env->DeleteLocalRef(compressorClass);
+        return false;
+    }
+    jfieldID handleField = env->GetFieldID(compressorClass, "nativeHandle", "J");
+    env->DeleteLocalRef(compressorClass);
+    if (handleField == nullptr || env->ExceptionCheck()) {
+        return false;
+    }
+    refs.nativeHandleField.store(handleField, std::memory_order_release);
     return true;
 }
 
@@ -198,23 +218,18 @@ void clearJniRefs(JNIEnv* env)
     refs.nativeHandleField = nullptr;
 }
 
-bool ensureNativeHandleField(JNIEnv* env, jobject obj)
+static jfieldID requireNativeHandleField(JNIEnv* env, jobject obj)
 {
     auto& refs = JniRefs();
-    if (refs.nativeHandleField != nullptr) {
-        return true;
-    }
     if (obj == nullptr) {
         throwNew(env, refs.nullPointerException, "Compressor instance is required");
-        return false;
+        return nullptr;
     }
-    jclass compressorClass = env->GetObjectClass(obj);
-    if (compressorClass == nullptr) {
-        return false;
+    jfieldID field = refs.nativeHandleField.load(std::memory_order_acquire);
+    if (field == nullptr) {
+        throwIllegalState(env, "Compressor native handle field is not initialized");
     }
-    refs.nativeHandleField = env->GetFieldID(compressorClass, "nativeHandle", "J");
-    env->DeleteLocalRef(compressorClass);
-    return refs.nativeHandleField != nullptr;
+    return field;
 }
 
 NativeState* acquireState(ZL_GraphID graph)
@@ -269,21 +284,20 @@ void recycleState(NativeState* rawState) noexcept
 
 NativeState* getState(JNIEnv* env, jobject obj)
 {
-    if (!ensureNativeHandleField(env, obj)) {
+    jfieldID field = requireNativeHandleField(env, obj);
+    if (field == nullptr) {
         return nullptr;
     }
-    auto& refs = JniRefs();
-    return reinterpret_cast<NativeState*>(
-            env->GetLongField(obj, refs.nativeHandleField));
+    return reinterpret_cast<NativeState*>(env->GetLongField(obj, field));
 }
 
 void setNativeHandle(JNIEnv* env, jobject obj, NativeState* value)
 {
-    if (!ensureNativeHandleField(env, obj)) {
+    jfieldID field = requireNativeHandleField(env, obj);
+    if (field == nullptr) {
         return;
     }
-    auto& refs = JniRefs();
-    env->SetLongField(obj, refs.nativeHandleField, reinterpret_cast<jlong>(value));
+    env->SetLongField(obj, field, reinterpret_cast<jlong>(value));
 }
 
 void throwNew(JNIEnv* env, jclass clazz, const char* message) noexcept

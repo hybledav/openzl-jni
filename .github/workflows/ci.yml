@@ -245,6 +245,8 @@ jobs:
           java -cp "$folder:$base:$native:$protobuf" NativeIdentity write-graph "$folder/graph.bin"
           java -cp "$folder:$base:$native:$protobuf" NativeIdentity profile
           java -cp "$folder:$base:$native:$protobuf" NativeIdentity serialized "$folder/graph.bin"
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity shadowed-handle
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity concurrent-handles
           java -cp "$folder:$base:$folder/native.jar:$protobuf" NativeIdentity mismatch "$folder/graph.bin"
           mkdir -p "$folder/old-native"
           unzip -p "$folder/native.jar" lib/linux_amd64/libopenzl_jni.so > "$folder/old-native/libopenzl_jni.so"
