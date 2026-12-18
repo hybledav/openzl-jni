@@ -748,8 +748,12 @@ public class OpenZLCompressor implements AutoCloseable {
     public void configureTrained(TrainedCompressor candidate) {
         ensureOpen();
         Objects.requireNonNull(candidate, "candidate");
-        configureTrainedNative(candidate.profileName(), candidate.serializedCompressor(), candidate.dictionaryBundle());
-        resolvedBundleId = null;
+        try {
+            configureTrainedNative(candidate.profileName(), candidate.serializedCompressor(), candidate.dictionaryBundle());
+        } finally {
+            // Native configuration may have replaced the loader before failing.
+            resolvedBundleId = null;
+        }
     }
 
     private native void configureTrainedNative(String profileName, byte[] serialized, byte[] dictionaryBundle);

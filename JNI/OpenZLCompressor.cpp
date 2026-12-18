@@ -358,6 +358,9 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_confi
         openzl::unwrap(ZL_DCtx_resetParameters(state->dctx));
         state->compressor = std::move(compressor);
         state->startingGraph = graph;
+        // The decoding context borrows this pointer, including if reset() fails.
+        ZL_DCtx_refDictLoader(state->dctx, loader
+                ? ZL_FatBundleDictLoader_getDictLoader(loader->get()) : nullptr);
         state->dictionaryLoader = std::move(loader);
         state->reset();
     } catch (const std::exception& ex) {
