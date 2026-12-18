@@ -210,50 +210,45 @@ public class TestTraining {
     }
 
     @Test
-    public void trainedShouldBeatUntrainedSerial() {
+    public void trainedSerialMatchesOrImprovesUntrainedOnHeldOutData() {
         byte[][] inputs = makeSamples(8, "improve");
-        // Train using serial profile
         byte[][] trained = OpenZLCompressor.train("serial", inputs, new TrainOptions());
         assertNotNull(trained);
         assertTrue(trained.length > 0);
-        byte[] serializedCompressor = trained[0];
-
-        // Pick a sample input to compare
-        byte[] sample = inputs[0];
-
-        // Compress with untrained (profile) compressor
-        byte[] untrainedCompressed = OpenZLCompressor.compressWithProfileNative("serial", sample);
-        assertNotNull(untrainedCompressed);
-
-        // Compress with trained compressor
-        byte[] trainedCompressed = OpenZLCompressor.compressWithSerializedNative("serial", serializedCompressor, sample);
-        assertNotNull(trainedCompressed);
-
-        assertTrue(trainedCompressed.length <= untrainedCompressed.length,
-                () -> String.format("trained %d <= untrained %d", trainedCompressed.length, untrainedCompressed.length));
+        byte[] heldOut = "improve-8".getBytes(StandardCharsets.UTF_8);
+        assertCandidatesMatchOrImprove("serial", heldOut, trained);
     }
 
     @Test
-    public void trainedShouldBeatUntrainedCsv() {
+    public void trainedCsvMatchesOrImprovesUntrainedOnHeldOutData() {
         byte[][] inputs = new byte[12][];
         for (int i = 0; i < 12; ++i) {
             String s = "col1,col2,col3\n" + "row" + i + ",val" + i + ",x\n";
-            inputs[i] = s.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            inputs[i] = s.getBytes(StandardCharsets.UTF_8);
         }
         TrainOptions opts = new TrainOptions();
         opts.maxTimeSecs = 1;
         byte[][] trained = OpenZLCompressor.train("csv", inputs, opts);
         assertNotNull(trained);
         assertTrue(trained.length > 0);
-        byte[] serializedCompressor = trained[0];
+        byte[] heldOut = "col1,col2,col3\nrow12,val12,x\n".getBytes(StandardCharsets.UTF_8);
+        assertCandidatesMatchOrImprove("csv", heldOut, trained);
+    }
 
-        byte[] sample = inputs[1];
-        byte[] untrainedCompressed = OpenZLCompressor.compressWithProfileNative("csv", sample);
-        assertNotNull(untrainedCompressed);
-        byte[] trainedCompressed = OpenZLCompressor.compressWithSerializedNative("csv", serializedCompressor, sample);
-        assertNotNull(trainedCompressed);
-
-        assertTrue(trainedCompressed.length <= untrainedCompressed.length,
-                () -> String.format("trained %d <= untrained %d", trainedCompressed.length, untrainedCompressed.length));
+    private static void assertCandidatesMatchOrImprove(String profile, byte[] heldOut, byte[][] candidates) {
+        byte[] baseline = OpenZLCompressor.compressWithProfileNative(profile, heldOut);
+        assertNotNull(baseline);
+        int bestSize = Integer.MAX_VALUE;
+        try (OpenZLCompressor decoder = new OpenZLCompressor()) {
+            assertArrayEquals(heldOut, decoder.decompress(baseline));
+            for (byte[] graph : candidates) {
+                byte[] frame = OpenZLCompressor.compressWithSerializedNative(profile, graph, heldOut);
+                assertNotNull(frame);
+                assertArrayEquals(heldOut, decoder.decompress(frame));
+                bestSize = Math.min(bestSize, frame.length);
+            }
+        }
+        assertTrue(bestSize <= baseline.length,
+                String.format("valid trained frame %d <= baseline %d", bestSize, baseline.length));
     }
 }
