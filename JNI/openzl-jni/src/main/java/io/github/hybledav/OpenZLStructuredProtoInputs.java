@@ -75,7 +75,8 @@ public final class OpenZLStructuredProtoInputs {
         return this;
     }
 
-    public byte[] snapshot() {
+    /** Returns the exact serialized training sample size without allocating the snapshot. */
+    public long snapshotSize() {
         long total = (long) Integer.BYTES * 4
                 + fieldIds.size()
                 + fieldTypes.size()
@@ -84,7 +85,11 @@ public final class OpenZLStructuredProtoInputs {
             FieldStream field = fields[i];
             total += (long) Integer.BYTES * 4 + field.data.size() + field.lengthsSize();
         }
-        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(total)).order(ByteOrder.LITTLE_ENDIAN);
+        return total;
+    }
+
+    public byte[] snapshot() {
+        ByteBuffer out = ByteBuffer.allocate(Math.toIntExact(snapshotSize())).order(ByteOrder.LITTLE_ENDIAN);
         out.putInt(fieldIds.size());
         out.putInt(fieldTypes.size());
         out.putInt(fieldLengths.size());

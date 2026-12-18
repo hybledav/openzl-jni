@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -12,6 +13,19 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class OpenZLStructuredProtoInputsTest {
+    @Test
+    void snapshotSizeIncludesAllControlsAndFieldStreams() {
+        var inputs = new OpenZLStructuredProtoInputs();
+        assertEquals(inputs.snapshot().length, inputs.snapshotSize());
+        inputs.writeInt32Field(1, 21, 42);
+        inputs.writeStringField(2, 22, "multibyte 🌍");
+        inputs.writeBytesField(3, 23, ByteString.copyFrom(new byte[512]));
+        inputs.writeStop();
+        assertEquals(inputs.snapshot().length, inputs.snapshotSize());
+        inputs.reset();
+        assertEquals(inputs.snapshot().length, inputs.snapshotSize());
+    }
+
     @Test
     void reusedStreamsPreserveOnlyTheCurrentMessageInFirstSeenOrder() {
         var reused = new OpenZLStructuredProtoInputs();
