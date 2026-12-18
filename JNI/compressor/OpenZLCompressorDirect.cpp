@@ -21,7 +21,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
         jint srcLen,
         jobject dst,
         jint dstPos,
-        jint dstLen)
+        jint dstLen) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "compress")) {
@@ -64,6 +64,9 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_compr
         return -1;
     }
     return static_cast<jint>(ZL_RES_value(result));
+} catch (...) {
+    translateOpenZLException(env, "compressDirect");
+    return -1;
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decompressDirect(JNIEnv* env,
@@ -73,7 +76,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
         jint srcLen,
         jobject dst,
         jint dstPos,
-        jint dstLen)
+        jint dstLen) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "decompress")) {
@@ -115,13 +118,16 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLCompressor_decom
         return -1;
     }
     return static_cast<jint>(ZL_RES_value(result));
+} catch (...) {
+    translateOpenZLException(env, "decompressDirect");
+    return -1;
 }
 
 extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_getDecompressedSizeDirect(JNIEnv* env,
         jobject obj,
         jobject src,
         jint srcPos,
-        jint srcLen)
+        jint srcLen) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "getDecompressedSize")) {
@@ -143,4 +149,7 @@ extern "C" JNIEXPORT jlong JNICALL Java_io_github_hybledav_OpenZLCompressor_getD
         return -1;
     }
     return static_cast<jlong>(ZL_RES_value(sizeReport));
+} catch (...) {
+    translateOpenZLException(env, "getDecompressedSizeDirect");
+    return -1;
 }

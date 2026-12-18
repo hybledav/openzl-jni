@@ -270,6 +270,47 @@ public class NativeStress {
         }
     }
 
+    /** Run only under NativeExceptionFaults.cpp's shared-library preload. */
+    private static void nativeExceptionFaults() {
+        byte[] input = "fault injection must leave the JVM alive".getBytes(StandardCharsets.UTF_8);
+        var compressor = new OpenZLCompressor();
+        try {
+            boolean caught = false;
+            try {
+                compressor.serializeToJson();
+            } catch (OpenZLException expected) {
+                caught = expected.operation().equals("serializeToJson")
+                        && expected.getMessage().contains("injected JSON serialization failure");
+            }
+            check(caught, "Serialization C++ exception did not reach Java");
+            caught = false;
+            try {
+                compressor.reset();
+            } catch (OutOfMemoryError expected) {
+                caught = expected.getMessage().contains("Native allocation failed");
+            }
+            check(caught, "Native allocation failure did not reach Java");
+            caught = false;
+            try {
+                compressor.configureSddl(new byte[] {1});
+            } catch (IllegalStateException expected) {
+                caught = expected.getMessage().contains("Native operation failed");
+            }
+            check(caught, "Non-standard C++ exception did not reach Java");
+            check(Arrays.equals(input, compressor.decompress(compressor.compress(input))),
+                    "Injected failures poisoned the active compressor");
+        } finally {
+            // Recycling also encounters the injected allocation failure. It
+            // must discard the native state without throwing or corrupting the cleaner.
+            compressor.close();
+            compressor.close();
+        }
+        try (var next = new OpenZLCompressor()) {
+            check(Arrays.equals(input, next.decompress(next.compress(input))),
+                    "A failed recycle poisoned the next compressor");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         String mode = args[0];
         int count = Integer.parseInt(args[1]);
@@ -281,6 +322,7 @@ public class NativeStress {
             case "malformed": malformed(count, seed); break;
             case "trained": trained(count, seed); break;
             case "boundaries": boundaries(); break;
+            case "faults": nativeExceptionFaults(); break;
             default: throw new IllegalArgumentException("Unknown validation mode: " + mode);
         }
         System.out.println("VALIDATION_OK mode=" + mode + " iterations=" + count + " seed=" + seed);

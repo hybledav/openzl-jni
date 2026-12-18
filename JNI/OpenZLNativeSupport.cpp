@@ -70,14 +70,20 @@ NativeState::ScratchBuffer::Checkout NativeState::ScratchBuffer::acquire(size_t 
 NativeState::NativeState(ZL_GraphID graph)
         : startingGraph(graph)
 {
-    cctx = ZL_CCtx_create();
-    dctx = ZL_DCtx_create();
-    if (!cctx || !dctx) {
+    std::unique_ptr<ZL_CCtx, decltype(&ZL_CCtx_free)> compressionContext(
+            ZL_CCtx_create(), ZL_CCtx_free);
+    std::unique_ptr<ZL_DCtx, decltype(&ZL_DCtx_free)> decompressionContext(
+            ZL_DCtx_create(), ZL_DCtx_free);
+    if (!compressionContext || !decompressionContext) {
         throw std::bad_alloc();
     }
+    cctx = compressionContext.get();
+    dctx = decompressionContext.get();
     compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
     applyDefaultParameters();
     configureGraph();
+    compressionContext.release();
+    decompressionContext.release();
 }
 
 NativeState::~NativeState()
@@ -213,58 +219,51 @@ bool ensureNativeHandleField(JNIEnv* env, jobject obj)
 
 NativeState* acquireState(ZL_GraphID graph)
 {
-    NativeState* state = nullptr;
-    if (tlsCachedState != nullptr) {
-        state = tlsCachedState.release();
-        state->reset();
-        state->setGraph(graph);
-        return state;
-    }
-    {
+    std::unique_ptr<NativeState> state = std::move(tlsCachedState);
+    if (!state) {
         std::lock_guard<std::mutex> lock(globalCacheMutex);
         if (globalCacheSize > 0) {
-            state = globalCache[--globalCacheSize];
+            state.reset(globalCache[--globalCacheSize]);
         }
     }
-    if (state != nullptr) {
-        state->reset();
-        state->setGraph(graph);
-        return state;
+    if (!state) {
+        return new NativeState(graph);
     }
-    state = new NativeState(graph);
-    return state;
+    state->reset();
+    state->setGraph(graph);
+    return state.release();
 }
 
-void recycleState(NativeState* state)
+void recycleState(NativeState* rawState) noexcept
 {
-    if (state == nullptr) {
+    // The Cleaner may run without a Java caller. Own the state throughout the
+    // reset so a failed cache preparation destroys it instead of escaping JNI.
+    std::unique_ptr<NativeState> state(rawState);
+    if (!state) {
         return;
     }
-    // Detach references before dropping graphs and dictionaries from this owner.
-    openzl::unwrap(ZL_CCtx_setTryGraphCacheBudget(state->cctx, 0));
-    state->tryGraphCacheBudget = 0;
-    openzl::unwrap(ZL_CCtx_resetParameters(state->cctx));
-    openzl::unwrap(ZL_DCtx_resetParameters(state->dctx));
-    state->setDictionaryBundle({});
-    state->compressor = openzl::Compressor();
-    state->startingGraph = ZL_GRAPH_ZSTD;
-    state->compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
-    state->compressor.setParameter(openzl::CParam::CompressionLevel, ZL_COMPRESSIONLEVEL_DEFAULT);
-    state->reset();
-    if (tlsCachedState == nullptr) {
-        tlsCachedState.reset(state);
-    } else {
-        bool cached = false;
-        {
+    try {
+        // Detach references before dropping graphs and dictionaries from this owner.
+        openzl::unwrap(ZL_CCtx_setTryGraphCacheBudget(state->cctx, 0));
+        state->tryGraphCacheBudget = 0;
+        openzl::unwrap(ZL_CCtx_resetParameters(state->cctx));
+        openzl::unwrap(ZL_DCtx_resetParameters(state->dctx));
+        state->setDictionaryBundle({});
+        state->compressor = openzl::Compressor();
+        state->startingGraph = ZL_GRAPH_ZSTD;
+        state->compressor.setParameter(openzl::CParam::FormatVersion, ZL_getDefaultEncodingVersion());
+        state->compressor.setParameter(openzl::CParam::CompressionLevel, ZL_COMPRESSIONLEVEL_DEFAULT);
+        state->reset();
+        if (!tlsCachedState) {
+            tlsCachedState = std::move(state);
+        } else {
             std::lock_guard<std::mutex> lock(globalCacheMutex);
             if (globalCacheSize < MAX_GLOBAL_CACHE) {
-                globalCache[globalCacheSize++] = state;
-                cached = true;
+                globalCache[globalCacheSize++] = state.release();
             }
         }
-        if (!cached) {
-            delete state;
-        }
+    } catch (...) {
+        // Caching is optional. Destruction is the safe fallback if reset fails.
     }
 }
 
@@ -287,8 +286,12 @@ void setNativeHandle(JNIEnv* env, jobject obj, NativeState* value)
     env->SetLongField(obj, refs.nativeHandleField, reinterpret_cast<jlong>(value));
 }
 
-void throwNew(JNIEnv* env, jclass clazz, const char* message)
+void throwNew(JNIEnv* env, jclass clazz, const char* message) noexcept
 {
+    // A JNI allocation or callback may already have supplied the Java exception.
+    if (env->ExceptionCheck()) {
+        return;
+    }
     if (clazz != nullptr) {
         env->ThrowNew(clazz, message);
         return;
@@ -329,24 +332,14 @@ jbyteArray copyByteArrayToJava(JNIEnv* env, const void* data, size_t size)
     return env->ExceptionCheck() ? nullptr : result;
 }
 
-void throwIllegalState(JNIEnv* env, const std::string& message)
+void throwIllegalState(JNIEnv* env, const char* message) noexcept
 {
-    auto& refs = JniRefs();
-    if (!ensureExceptionClass(env, refs.illegalStateException, "java/lang/IllegalStateException")) {
-        throwNew(env, nullptr, message.c_str());
-        return;
-    }
-    throwNew(env, refs.illegalStateException, message.c_str());
+    throwNew(env, JniRefs().illegalStateException, message);
 }
 
-void throwIllegalArgument(JNIEnv* env, const std::string& message)
+void throwIllegalArgument(JNIEnv* env, const char* message) noexcept
 {
-    auto& refs = JniRefs();
-    if (!ensureExceptionClass(env, refs.illegalArgumentException, "java/lang/IllegalArgumentException")) {
-        throwNew(env, nullptr, message.c_str());
-        return;
-    }
-    throwNew(env, refs.illegalArgumentException, message.c_str());
+    throwNew(env, JniRefs().illegalArgumentException, message);
 }
 
 bool ensureState(NativeState* state, const char* method)

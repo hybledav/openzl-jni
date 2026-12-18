@@ -12,6 +12,7 @@
 #include <memory>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <stdexcept>
 #include <unordered_map>
@@ -20,7 +21,10 @@
 #include "google/protobuf/descriptor.h"
 #include "google/protobuf/descriptor.pb.h"
 #include "google/protobuf/descriptor_database.h"
+#include "google/protobuf/unknown_field_set.h"
 #include "google/protobuf/dynamic_message.h"
+#include "google/protobuf/io/coded_stream.h"
+#include "google/protobuf/wire_format_lite.h"
 #include "google/protobuf/util/json_util.h"
 #include "google/protobuf/util/message_differencer.h"
 #include "openzl/codecs/zl_clustering.h"
@@ -42,31 +46,6 @@
 #include "tools/training/utils/utils.h"
 
 namespace {
-struct JNICriticalArray {
-    JNIEnv* env;
-    jarray array;
-    void* ptr;
-
-    JNICriticalArray(JNIEnv* e, jarray a) : env(e), array(a) {
-        ptr = env->GetPrimitiveArrayCritical(array, nullptr);
-    }
-
-    ~JNICriticalArray() {
-        if (ptr != nullptr) {
-            env->ReleasePrimitiveArrayCritical(array, ptr, JNI_ABORT);
-        }
-    }
-
-    void* get() const { return ptr; }
-    void release() {
-        if (ptr != nullptr) {
-            env->ReleasePrimitiveArrayCritical(array, ptr, JNI_ABORT);
-            ptr = nullptr;
-        }
-    }
-    operator bool() const { return ptr != nullptr; }
-};
-
 enum class Protocol : jint {
     Proto = 0,
     Zl    = 1,
@@ -182,22 +161,22 @@ Protocol parseProtocol(JNIEnv* env, jint value)
     }
 }
 
+std::string copyArrayRange(JNIEnv* env, jbyteArray array, jint offset, jint length)
+{
+    std::string data(static_cast<size_t>(length), '\0');
+    if (length > 0) {
+        env->GetByteArrayRegion(array, offset, length, reinterpret_cast<jbyte*>(data.data()));
+    }
+    return data;
+}
+
 std::string copyArray(JNIEnv* env, jbyteArray array)
 {
-    jsize length = env->GetArrayLength(array);
-    std::string data;
-    data.resize(static_cast<size_t>(length));
-    if (length == 0) {
-        return data;
-    }
-    JNICriticalArray raw(env, array);
-    if (!raw) {
-        throwNew(env, JniRefs().outOfMemoryError, "Failed to access array contents");
+    if (!array) {
+        throwNew(env, JniRefs().nullPointerException, "payload");
         return {};
     }
-    std::memcpy(data.data(), raw.get(), static_cast<size_t>(length));
-    raw.release();
-    return data;
+    return copyArrayRange(env, array, 0, env->GetArrayLength(array));
 }
 
 jbyteArray makeByteArray(JNIEnv* env, const std::string& data)
@@ -269,8 +248,9 @@ std::string requireMessageType(JNIEnv* env, jstring typeName)
         throwNew(env, JniRefs().outOfMemoryError, "Failed to read messageType");
         return {};
     }
-    std::string out(chars);
-    env->ReleaseStringUTFChars(typeName, chars);
+    const auto release = [env, typeName](const char* ptr) { env->ReleaseStringUTFChars(typeName, ptr); };
+    const std::unique_ptr<const char, decltype(release)> view(chars, release);
+    std::string out(view.get());
     if (out.empty()) {
         throwIllegalArgument(env, "messageType must not be empty");
         return {};
@@ -304,6 +284,133 @@ void parseIntoMessage(
         return;
     }
     }
+}
+
+struct UnrepresentableField {
+    const google::protobuf::Descriptor* messageType;
+    int number;
+    bool extension;
+};
+
+// The generic field streams cannot carry unknown field values and their reader
+// resolves fields by number using the message descriptor, excluding extensions.
+// Check the entire populated message before collecting or producing those streams.
+std::optional<UnrepresentableField> findUnrepresentableField(
+        const google::protobuf::Message& message, bool* containsMapEntries = nullptr, int depth = 0)
+{
+    // Raw protobuf parsing has its own recursion limit. Bound this walk as well
+    // for messages produced by a legacy OpenZL decoder.
+    if (depth > 100) {
+        throw std::length_error("Protobuf message nesting exceeds the validation limit");
+    }
+    const auto* descriptor = message.GetDescriptor();
+    const auto* reflection = message.GetReflection();
+    const auto& unknown = reflection->GetUnknownFields(message);
+    if (unknown.field_count() != 0) {
+        return UnrepresentableField{ descriptor, unknown.field(0).number(), false };
+    }
+
+    if (descriptor->extension_range_count() != 0) {
+        std::vector<const google::protobuf::FieldDescriptor*> populated;
+        reflection->ListFields(message, &populated);
+        for (const auto* field : populated) {
+            if (field->is_extension()) {
+                return UnrepresentableField{ descriptor, field->number(), true };
+            }
+        }
+    }
+
+    for (int i = 0; i < descriptor->field_count(); ++i) {
+        const auto* field = descriptor->field(i);
+        if (field->cpp_type() != google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+            continue;
+        }
+        if (field->is_repeated()) {
+            const int count = reflection->FieldSize(message, field);
+            if (containsMapEntries && field->is_map() && count != 0) {
+                *containsMapEntries = true;
+            }
+            for (int index = 0; index < count; ++index) {
+                auto unsupported = findUnrepresentableField(
+                        reflection->GetRepeatedMessage(message, field, index), containsMapEntries, depth + 1);
+                if (unsupported) return unsupported;
+            }
+        } else if (reflection->HasField(message, field)) {
+            auto unsupported = findUnrepresentableField(
+                    reflection->GetMessage(message, field), containsMapEntries, depth + 1);
+            if (unsupported) return unsupported;
+        }
+    }
+    return std::nullopt;
+}
+
+// Protobuf's map parser silently skips unknown tags inside synthetic map
+// entries, and can discard earlier duplicate entries. Reflection therefore
+// cannot see all their original fields. Inspect the wire input when the parsed
+// message contains maps. The protobuf wire reader skips ordinary scalar values.
+bool checkMapEntryFields(google::protobuf::io::CodedInputStream& input,
+        const google::protobuf::Descriptor& descriptor, int groupField,
+        std::optional<UnrepresentableField>& unsupported)
+{
+    using Wire = google::protobuf::internal::WireFormatLite;
+    while (const uint32_t tag = input.ReadTag()) {
+        const int number = Wire::GetTagFieldNumber(tag);
+        const auto wireType = Wire::GetTagWireType(tag);
+        if (wireType == Wire::WIRETYPE_END_GROUP) {
+            return groupField == number;
+        }
+        const auto* field = descriptor.FindFieldByNumber(number);
+        if (!field || (wireType != Wire::WireTypeForFieldType(static_cast<Wire::FieldType>(field->type()))
+                && !(field->is_packable() && wireType == Wire::WIRETYPE_LENGTH_DELIMITED))) {
+            unsupported = UnrepresentableField{ &descriptor, number, false };
+            return false;
+        }
+        if (field->type() == google::protobuf::FieldDescriptor::TYPE_MESSAGE
+                && wireType == Wire::WIRETYPE_LENGTH_DELIMITED) {
+            int length;
+            if (!input.ReadVarintSizeAsInt(&length) || length > input.BytesUntilLimit()
+                    || !input.IncrementRecursionDepth()) {
+                return false;
+            }
+            const auto limit = input.PushLimit(length);
+            const bool valid = checkMapEntryFields(input, *field->message_type(), 0, unsupported)
+                    && input.BytesUntilLimit() == 0;
+            input.PopLimit(limit);
+            input.DecrementRecursionDepth();
+            if (!valid) return false;
+        } else if (field->type() == google::protobuf::FieldDescriptor::TYPE_GROUP
+                && wireType == Wire::WIRETYPE_START_GROUP) {
+            if (!input.IncrementRecursionDepth()) return false;
+            const bool valid = checkMapEntryFields(input, *field->message_type(), number, unsupported);
+            input.DecrementRecursionDepth();
+            if (!valid) return false;
+        } else if (!Wire::SkipField(&input, tag)) {
+            return false;
+        }
+    }
+    return groupField == 0 && input.ConsumedEntireMessage();
+}
+
+bool requireRepresentableFields(JNIEnv* env, const google::protobuf::Message& message,
+        std::string_view originalProto = {})
+{
+    bool containsMapEntries = false;
+    auto unsupported = findUnrepresentableField(message, &containsMapEntries);
+    if (!unsupported && containsMapEntries && !originalProto.empty()) {
+        google::protobuf::io::CodedInputStream input(
+                reinterpret_cast<const uint8_t*>(originalProto.data()),
+                static_cast<int>(originalProto.size()));
+        if (!checkMapEntryFields(input, *message.GetDescriptor(), 0, unsupported) && !unsupported) {
+            throwIllegalArgument(env, "Unable to verify protobuf map entry fields");
+            return false;
+        }
+    }
+    if (!unsupported) return true;
+    throwIllegalArgument(env, "Protobuf field " + std::to_string(unsupported->number)
+            + " in " + std::string(unsupported->messageType->full_name())
+            + (unsupported->extension ? " is an extension" : " is unknown")
+            + " and cannot be preserved by this conversion");
+    return false;
 }
 
 std::string serialiseMessage(
@@ -751,7 +858,7 @@ std::string trainCompressorFromSamples(
     multiInputs.reserve(samples.size());
 
     for (const std::string& sample : samples) {
-        if (!prototype->ParseFromString(sample)) {
+        if (!prototype->ParseFromString(sample) || findUnrepresentableField(*prototype)) {
             continue;
         }
         auto inputs = serializer.getTrainingInputs(*prototype);
@@ -1306,8 +1413,7 @@ jbyteArray convertPayload(JNIEnv* env,
         openzl::protobuf::ProtoDeserializer& deserializer =
                 deserializerForType(typeName);
         if (inProto == Protocol::Proto) {
-            if (payloadLength > 0
-                    && !message.ParseFromArray(payloadPtr, static_cast<int>(payloadLength))) {
+            if (!message.ParseFromArray(payloadPtr, static_cast<int>(payloadLength))) {
                 throwIllegalArgument(env, "Failed to parse protobuf payload");
                 return nullptr;
             }
@@ -1320,7 +1426,15 @@ jbyteArray convertPayload(JNIEnv* env,
             }
         }
 
-        if (serializerEntry != nullptr) {
+        if (inProto == Protocol::Proto && outProto == Protocol::Proto) {
+            return copyByteArrayToJava(env, payloadPtr, payloadLength);
+        }
+        const auto originalProto = inProto == Protocol::Proto
+                ? std::string_view(static_cast<const char*>(payloadPtr), payloadLength) : std::string_view{};
+        if (outProto != Protocol::Proto && !requireRepresentableFields(env, message, originalProto)) {
+            return nullptr;
+        }
+        if (serializerEntry != nullptr && outProto == Protocol::Zl) {
             maybeAugmentTraining(
                     typeName,
                     inProto,
@@ -1344,7 +1458,7 @@ jbyteArray convertPayload(JNIEnv* env,
 } // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_decompressBoundedNative(
-        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes) try
 {
     auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) return nullptr;
@@ -1365,6 +1479,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_d
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "decompressBounded");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_clearDictionaryCacheNative(
@@ -1375,7 +1492,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_clearDi
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertWithBundleNative(
         JNIEnv* env, jclass, jbyteArray payload, jint inputProtocol, jint outputProtocol,
-        jbyteArray graph, jbyteArray bundle, jstring messageType)
+        jbyteArray graph, jbyteArray bundle, jstring messageType) try
 {
     if (!payload || !bundle) {
         throwNew(env, JniRefs().nullPointerException, "Payload and dictionary bundle are required");
@@ -1405,6 +1522,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         message.Clear();
         parseIntoMessage(env, in, inputBytes, message, context.deserializer);
         if (env->ExceptionCheck()) return nullptr;
+        if (in == Protocol::Proto && out == Protocol::Proto) {
+            return makeByteArray(env, inputBytes);
+        }
+        if (out != Protocol::Proto && !requireRepresentableFields(env, message,
+                in == Protocol::Proto ? std::string_view(inputBytes) : std::string_view{})) return nullptr;
         const auto result = serialiseMessage(env, out, message, context.serializer);
         if (env->ExceptionCheck()) return nullptr;
         return makeByteArray(env, result);
@@ -1412,6 +1534,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "convertWithBundle");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertNative(
@@ -1421,7 +1546,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         jint inputProtocol,
         jint outputProtocol,
         jbyteArray compressorBytes,
-        jstring messageType)
+        jstring messageType) try
 {
     if (payload == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "payload");
@@ -1451,6 +1576,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "convert");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_configureTrainingNative(
@@ -1490,22 +1618,12 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         jint inputProtocol,
         jint outputProtocol,
         jbyteArray compressorBytes,
-        jstring messageType)
+        jstring messageType) try
 {
-    if (payloadBuffer == nullptr) {
-        throwNew(env, JniRefs().nullPointerException, "payload");
+    if (!ensureDirectRange(env, payloadBuffer, 0, length, "payload")) {
         return nullptr;
     }
-    if (length < 0) {
-        throwIllegalArgument(env, "length must be non-negative");
-        return nullptr;
-    }
-
     void* directAddress = env->GetDirectBufferAddress(payloadBuffer);
-    if (directAddress == nullptr) {
-        throwIllegalArgument(env, "payload must be a direct ByteBuffer");
-        return nullptr;
-    }
     const char* payloadPtr = static_cast<const char*>(directAddress);
 
     Protocol inProto = parseProtocol(env, inputProtocol);
@@ -1544,12 +1662,18 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
 
         google::protobuf::Message& message = reusableMessage(typeName);
         message.Clear();
-        if (length > 0 && !message.ParseFromArray(payloadPtr, static_cast<int>(length))) {
+        if (!message.ParseFromArray(payloadPtr, static_cast<int>(length))) {
             throwIllegalArgument(env, "Failed to parse protobuf payload");
             return nullptr;
         }
 
-        if (serializerEntry != nullptr) {
+        if (outProto == Protocol::Proto) {
+            return copyByteArrayToJava(env, payloadPtr, static_cast<size_t>(length));
+        }
+        if (!requireRepresentableFields(env, message, std::string_view(payloadPtr, length))) {
+            return nullptr;
+        }
+        if (serializerEntry != nullptr && outProto == Protocol::Zl) {
             maybeAugmentTraining(
                     typeName,
                     inProto,
@@ -1568,11 +1692,14 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "convertDirect");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_directIntoProfileNative(
         JNIEnv* env,
-        jclass)
+        jclass) try
 {
     auto& counters = directIntoPerfCounters();
     jlong values[5] = {
@@ -1588,11 +1715,14 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_d
     }
     env->SetLongArrayRegion(out, 0, 5, values);
     return out;
+} catch (...) {
+    translateOpenZLException(env, "directIntoProfile");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_structuredProfileNative(
         JNIEnv* env,
-        jclass)
+        jclass) try
 {
     auto& counters = structuredPerfCounters();
     jlong values[6] = {
@@ -1609,6 +1739,9 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_s
     }
     env->SetLongArrayRegion(out, 0, 6, values);
     return out;
+} catch (...) {
+    translateOpenZLException(env, "structuredProfile");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredNative(
@@ -1616,7 +1749,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         jclass,
         jobject structuredInputs,
         jbyteArray compressorBytes,
-        jstring messageType)
+        jstring messageType) try
 {
     if (structuredInputs == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "inputs");
@@ -1634,6 +1767,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 
     return compressStructuredPayload(env, structuredInputs, compressorBytes, typeName);
+} catch (...) {
+    translateOpenZLException(env, "compressStructured");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredIntoNative(
@@ -1644,7 +1780,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtob
         jstring messageType,
         jobject outputBuffer,
         jint outputPosition,
-        jint outputLength)
+        jint outputLength) try
 {
     if (structuredInputs == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "inputs");
@@ -1713,13 +1849,16 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLStructuredProtob
         throwIllegalState(env, ex.what());
         return 0;
     }
+} catch (...) {
+    translateOpenZLException(env, "compressStructuredInto");
+    return 0;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredNative(
         JNIEnv* env,
         jclass,
         jbyteArray payload,
-        jstring messageType)
+        jstring messageType) try
 {
     if (payload == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "payload");
@@ -1737,10 +1876,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 
     return decompressStructuredPayload(env, payload, typeName);
+} catch (...) {
+    translateOpenZLException(env, "decompressStructured");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressBoundedNative(
-        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+        JNIEnv* env, jclass, jbyteArray payload, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes) try
 {
     auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) return nullptr;
@@ -1750,6 +1892,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
     return decompressStructuredPayload(env, payload, typeName, static_cast<size_t>(maxWireBytes),
             static_cast<size_t>(maxReconstructionBytes));
+} catch (...) {
+    translateOpenZLException(env, "decompressBounded");
+    return nullptr;
 }
 
 namespace {
@@ -1777,16 +1922,22 @@ jbyteArray reconstructStructuredPayload(JNIEnv* env, jlong address, jstring mess
 } // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructStructuredNative(
-        JNIEnv* env, jclass, jlong address, jstring messageType)
+        JNIEnv* env, jclass, jlong address, jstring messageType) try
 {
     return reconstructStructuredPayload(env, address, messageType, openzl::protobuf::jni::wire::kMaxWireBytes);
+} catch (...) {
+    translateOpenZLException(env, "reconstructStructured");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_reconstructBoundedNative(
-        JNIEnv* env, jclass, jlong address, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes)
+        JNIEnv* env, jclass, jlong address, jstring messageType, jint maxWireBytes, jlong maxReconstructionBytes) try
 {
     return reconstructStructuredPayload(env, address, messageType, static_cast<size_t>(maxWireBytes),
             static_cast<size_t>(maxReconstructionBytes));
+} catch (...) {
+    translateOpenZLException(env, "reconstructBounded");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_decompressStructuredToArrayNative(
@@ -1796,7 +1947,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         jint payloadLength,
         jstring messageType,
         jbyteArray output,
-        jintArray length)
+        jintArray length) try
 {
     const auto typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) {
@@ -1850,6 +2001,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "decompressStructuredToArray");
+    return nullptr;
 }
 
 static jobjectArray trainStructured(
@@ -1954,9 +2108,12 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
         jint threads,
         jint numSamples,
         jboolean pareto,
-        jstring messageType)
+        jstring messageType) try
 {
     return trainStructured(env, samples, {maxTimeSecs, threads, numSamples, pareto != JNI_FALSE}, messageType);
+} catch (...) {
+    translateOpenZLException(env, "trainStructured");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_trainStructuredWithOptionsNative(
@@ -1969,10 +2126,13 @@ extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLStructur
         jboolean pareto,
         jint maxNumCandidates,
         jint formatVersion,
-        jstring messageType)
+        jstring messageType) try
 {
     return trainStructured(env, samples,
             {maxTimeSecs, threads, numSamples, pareto != JNI_FALSE, maxNumCandidates, formatVersion}, messageType);
+} catch (...) {
+    translateOpenZLException(env, "trainStructuredWithOptions");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructuredProtobuf_compressStructuredSampleNative(
@@ -1980,7 +2140,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         jclass,
         jbyteArray sample,
         jbyteArray compressorBytes,
-        jstring messageType)
+        jstring messageType) try
 {
     if (sample == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "sample");
@@ -2016,6 +2176,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "compressStructuredSample");
+    return nullptr;
 }
 
 // Keep the existing field-stream entry points for binary compatibility.
@@ -2085,30 +2248,13 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
         jstring messageType,
         jobject outputBuffer,
         jint outputPosition,
-        jint outputLength)
+        jint outputLength) try
 {
-    if (payloadBuffer == nullptr) {
-        throwNew(env, JniRefs().nullPointerException, "payload");
+    if (!ensureDirectRange(env, payloadBuffer, 0, length, "payload")
+            || !ensureDirectRange(env, outputBuffer, outputPosition, outputLength, "output")) {
         return 0;
     }
-    if (outputBuffer == nullptr) {
-        throwNew(env, JniRefs().nullPointerException, "output");
-        return 0;
-    }
-    if (length < 0) {
-        throwIllegalArgument(env, "length must be non-negative");
-        return 0;
-    }
-    if (outputPosition < 0 || outputLength < 0) {
-        throwIllegalArgument(env, "output position/length must be non-negative");
-        return 0;
-    }
-
     void* directAddress = env->GetDirectBufferAddress(payloadBuffer);
-    if (directAddress == nullptr) {
-        throwIllegalArgument(env, "payload must be a direct ByteBuffer");
-        return 0;
-    }
     const char* payloadPtr = static_cast<const char*>(directAddress);
 
     Protocol inProto = parseProtocol(env, inputProtocol);
@@ -2148,7 +2294,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
         google::protobuf::Message& message = reusableMessage(typeName);
         message.Clear();
         auto parseStart = std::chrono::steady_clock::now();
-        if (length > 0 && !message.ParseFromArray(payloadPtr, static_cast<int>(length))) {
+        if (!message.ParseFromArray(payloadPtr, static_cast<int>(length))) {
             throwIllegalArgument(env, "Failed to parse protobuf payload");
             return 0;
         }
@@ -2157,7 +2303,11 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
                         std::chrono::steady_clock::now() - parseStart)
                         .count());
 
-        if (serializerEntry != nullptr) {
+        if (outProto != Protocol::Proto
+                && !requireRepresentableFields(env, message, std::string_view(payloadPtr, length))) {
+            return 0;
+        }
+        if (serializerEntry != nullptr && outProto == Protocol::Zl) {
             maybeAugmentTraining(
                     typeName,
                     inProto,
@@ -2168,7 +2318,10 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
         }
 
         auto serializeStart = std::chrono::steady_clock::now();
-        std::string result = serialiseMessage(env, outProto, message, *serializerPtr);
+        // Copy via native storage first so overlapping input/output views are safe.
+        std::string result = outProto == Protocol::Proto
+                ? std::string(payloadPtr, static_cast<size_t>(length))
+                : serialiseMessage(env, outProto, message, *serializerPtr);
         if (env->ExceptionCheck()) {
             return 0;
         }
@@ -2190,6 +2343,9 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLProtobuf_convert
         throwIllegalState(env, ex.what());
         return 0;
     }
+} catch (...) {
+    translateOpenZLException(env, "convertDirectInto");
+    return 0;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_convertSliceNative(
@@ -2201,19 +2357,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         jint inputProtocol,
         jint outputProtocol,
         jbyteArray compressorBytes,
-        jstring messageType)
+        jstring messageType) try
 {
-    if (payload == nullptr) {
-        throwNew(env, JniRefs().nullPointerException, "payload");
-        return nullptr;
-    }
-    if (offset < 0 || length < 0) {
-        throwIllegalArgument(env, "offset and length must be non-negative");
-        return nullptr;
-    }
-    jsize payloadLength = env->GetArrayLength(payload);
-    if (offset > payloadLength || offset + length > payloadLength) {
-        throwIllegalArgument(env, "offset/length exceed payload bounds");
+    if (!checkArrayRange(env, payload, offset, length, "payload")) {
         return nullptr;
     }
 
@@ -2231,25 +2377,11 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         return nullptr;
     }
 
-    JNICriticalArray raw(env, payload);
-    if (!raw) {
-        throwNew(env, JniRefs().outOfMemoryError, "Failed to access payload contents");
-        return nullptr;
-    }
-    
-    std::string input;
     try {
-        input.assign(reinterpret_cast<const char*>(static_cast<const jbyte*>(raw.get()) + offset), static_cast<size_t>(length));
-    } catch (const std::exception& ex) {
-        throwIllegalState(env, ex.what());
-        return nullptr;
-    }
-    raw.release();
-    if (env->ExceptionCheck()) {
-        return nullptr;
-    }
-
-    try {
+        const auto input = copyArrayRange(env, payload, offset, length);
+        if (env->ExceptionCheck()) {
+            return nullptr;
+        }
         return convertPayload(env,
                 inProto,
                 outProto,
@@ -2261,6 +2393,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_c
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "convertSlice");
+    return nullptr;
 }
 
 static jobjectArray trainProtobufImpl(
@@ -2320,6 +2455,10 @@ static jobjectArray trainProtobufImpl(
                 return nullptr;
             }
 
+            if (!requireRepresentableFields(env, message,
+                    inProto == Protocol::Proto ? std::string_view(payload) : std::string_view{})) {
+                return nullptr;
+            }
             auto trainingInputs = serializer.getTrainingInputs(message);
             openzl::training::MultiInput multi;
             for (auto& input : trainingInputs) {
@@ -2407,20 +2546,26 @@ static jobjectArray trainProtobufImpl(
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_trainNative(
         JNIEnv* env, jclass, jobjectArray samples, jint inputProtocol,
         jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
-        jint maxNumCandidates, jint formatVersion, jstring messageType)
+        jint maxNumCandidates, jint formatVersion, jstring messageType) try
 {
     return trainProtobufImpl(env, samples, inputProtocol, maxTimeSecs, threads,
             numSamples, pareto, maxNumCandidates, formatVersion, messageType, false, false);
+} catch (...) {
+    translateOpenZLException(env, "train");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_trainCandidatesNative(
         JNIEnv* env, jclass, jobjectArray samples, jint inputProtocol,
         jint maxTimeSecs, jint threads, jint numSamples, jboolean pareto,
-        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining, jstring messageType)
+        jint maxNumCandidates, jint formatVersion, jboolean dictionaryTraining, jstring messageType) try
 {
     return trainProtobufImpl(env, samples, inputProtocol, maxTimeSecs, threads,
             numSamples, pareto, maxNumCandidates, formatVersion, messageType,
             dictionaryTraining != JNI_FALSE, true);
+} catch (...) {
+    translateOpenZLException(env, "trainCandidates");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_registerSchemaNative(
@@ -2454,7 +2599,7 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLProtobuf_registe
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_graphJsonNative(
         JNIEnv* env,
         jclass,
-        jstring messageType)
+        jstring messageType) try
 {
     std::string typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) {
@@ -2473,12 +2618,15 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_grap
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "graphJson");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_graphJsonFromCompressorNative(
         JNIEnv* env,
         jclass,
-        jbyteArray compressorBytes)
+        jbyteArray compressorBytes) try
 {
     if (compressorBytes == nullptr) {
         throwNew(env, JniRefs().nullPointerException, "compressorBytes");
@@ -2497,6 +2645,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_grap
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "graphJsonFromCompressor");
+    return nullptr;
 }
 
 namespace {
@@ -2535,7 +2686,7 @@ std::string graphNameOrId(const ZL_Compressor* compressor, ZL_GraphID graph)
 extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_graphDetailJsonNative(
         JNIEnv* env,
         jclass,
-        jstring messageType)
+        jstring messageType) try
 {
     std::string typeName = requireMessageType(env, messageType);
     if (env->ExceptionCheck()) {
@@ -2641,4 +2792,7 @@ extern "C" JNIEXPORT jstring JNICALL Java_io_github_hybledav_OpenZLProtobuf_grap
         throwIllegalState(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "graphDetailJson");
+    return nullptr;
 }

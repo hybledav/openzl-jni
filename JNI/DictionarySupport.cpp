@@ -39,7 +39,7 @@ jbyteArray javaId(JNIEnv* env, const BundleReference& id)
 } // namespace
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_DictionarySupport_bundleIdNative(
-        JNIEnv* env, jclass, jbyteArray frame, jint offset, jint length)
+        JNIEnv* env, jclass, jbyteArray frame, jint offset, jint length) try
 {
     if (!checkArrayRange(env, frame, offset, length, "frame")) return nullptr;
     jbyte* raw = env->GetByteArrayElements(frame, nullptr);
@@ -56,10 +56,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_DictionarySuppor
         throwIllegalArgument(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "bundleId");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_DictionarySupport_bundleIdDirectNative(
-        JNIEnv* env, jclass, jobject frame, jint offset, jint length)
+        JNIEnv* env, jclass, jobject frame, jint offset, jint length) try
 {
     if (!ensureDirectRange(env, frame, offset, length, "frame")) return nullptr;
     try {
@@ -69,10 +72,13 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_DictionarySuppor
         throwIllegalArgument(env, ex.what());
         return nullptr;
     }
+} catch (...) {
+    translateOpenZLException(env, "bundleIdDirect");
+    return nullptr;
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setResolvedDictionaryBundleNative(
-        JNIEnv* env, jobject obj, jbyteArray bundle, jbyteArray expectedId)
+        JNIEnv* env, jobject obj, jbyteArray bundle, jbyteArray expectedId) try
 {
     auto* state = getState(env, obj);
     if (!ensureState(state, "setResolvedDictionaryBundle")) return;
@@ -98,4 +104,6 @@ extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setRe
     } catch (const std::exception& ex) {
         throwIllegalArgument(env, ex.what());
     }
+} catch (...) {
+    translateOpenZLException(env, "setResolvedDictionaryBundle");
 }
