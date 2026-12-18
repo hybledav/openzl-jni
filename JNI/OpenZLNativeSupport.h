@@ -62,11 +62,13 @@ struct NativeState {
     void reset();
     void setGraph(ZL_GraphID graph);
     void setDictionaryBundle(const std::string& bundle);
+    void replaceConfiguration(openzl::Compressor&& newCompressor, ZL_GraphID graph,
+            std::unique_ptr<openzl::FatBundleDictLoader>&& newLoader);
 
 private:
     static void expectSuccess(ZL_Report report, const char* action);
-    void applyDefaultParameters();
-    void configureGraph();
+    static void applyDefaultParameters(ZL_CCtx* cctx, ZL_DCtx* dctx);
+    static void configureGraph(ZL_CCtx* cctx, ZL_Compressor* compressor, ZL_GraphID graph);
 };
 
 CachedJNIRefs& JniRefs();

@@ -92,6 +92,30 @@ class TestDictionaryBundleProvider {
     }
 
     @Test
+    void trainedReplacementPreservesArenaAndCacheBudgetAndClearsContextOverrides() {
+        try (OpenZLCompressor compressor = new OpenZLCompressor()) {
+            compressor.configureTrained(first);
+            compressor.setDataArena(OpenZLCompressor.OpenZLDataArena.STACK);
+            compressor.setTryGraphCacheBudget(1024 * 1024);
+            compressor.setCompressionOptions(CompressionOptions.builder().formatVersion(26).build());
+            assertEquals(26, compressor.getFormatVersion());
+            assertThrows(IllegalArgumentException.class, () -> compressor.configureTrained(
+                    new TrainedCompressor("zstd", new byte[] {1, 2, 3}, second.dictionaryBundle())));
+            assertEquals(26, compressor.getFormatVersion());
+            assertArrayEquals(input, compressor.decompress(frame));
+
+            compressor.configureTrained(second);
+            assertEquals(27, compressor.getFormatVersion());
+            assertEquals(OpenZLCompressor.OpenZLDataArena.STACK, compressor.getDataArena());
+            assertEquals(1024 * 1024, compressor.getTryGraphCacheBudget());
+            byte[] replacement = compressor.compress(input);
+            assertArrayEquals(OpenZLCompressor.getDictionaryBundleId(otherFrame),
+                    OpenZLCompressor.getDictionaryBundleId(replacement));
+            assertArrayEquals(input, compressor.decompress(replacement));
+        }
+    }
+
+    @Test
     void typedReaderResolvesDictionaryBeforeArrayAndBufferDecoding() {
         AtomicInteger calls = new AtomicInteger();
         try (OpenZLCompressor reader = new OpenZLCompressor()) {
