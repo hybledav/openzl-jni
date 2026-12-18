@@ -101,11 +101,37 @@ ZL_ClusteringConfig_TypeSuccessor makeStructuredFieldSuccessor(const google::pro
     throw std::runtime_error("Unsupported structured protobuf field type for clustering");
 }
 
+struct StructuredFieldPath {
+    size_t parent;
+    const google::protobuf::FieldDescriptor* field;
+};
+
+constexpr size_t kRootFieldPath = std::numeric_limits<size_t>::max();
+
+std::string describeStructuredFieldPath(const std::vector<StructuredFieldPath>& paths, size_t index)
+{
+    // Only render diagnostic paths on collision. A bounded schema can contain
+    // many shared subtrees, so retaining every dotted name amplifies memory use.
+    std::vector<const google::protobuf::FieldDescriptor*> reversed;
+    while (index != kRootFieldPath) {
+        const auto& path = paths[index];
+        reversed.push_back(path.field);
+        index = path.parent;
+    }
+    std::string result(reversed.back()->containing_type()->full_name());
+    for (auto it = reversed.rbegin(); it != reversed.rend(); ++it) {
+        result += '.';
+        result += (*it)->name();
+    }
+    return result;
+}
+
 void collectStructuredFieldClusters(
         const google::protobuf::Descriptor* descriptor,
         uint32_t pathHash,
-        const std::string& path,
-        std::unordered_map<int, std::string>& fieldPathsByTag,
+        size_t parentPath,
+        std::vector<StructuredFieldPath>& paths,
+        std::unordered_map<int, size_t>& fieldPathsByTag,
         std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>>& taggedClusters,
         std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth>& ancestors,
         size_t depth,
@@ -128,12 +154,14 @@ void collectStructuredFieldClusters(
         }
         --remainingPaths;
         const auto* field = descriptor->field(i);
-        auto fieldPath = path + "." + std::string(field->name());
+        const size_t fieldPath = paths.size();
+        paths.push_back({parentPath, field});
         if (field->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
             collectStructuredFieldClusters(
                     field->message_type(),
                     structuredExtendPathHash(pathHash, static_cast<uint32_t>(field->number())),
                     fieldPath,
+                    paths,
                     fieldPathsByTag,
                     taggedClusters,
                     ancestors,
@@ -142,10 +170,11 @@ void collectStructuredFieldClusters(
             continue;
         }
         const int tag = structuredFieldTag(pathHash, static_cast<uint32_t>(field->number()));
-        const auto [existing, inserted] = fieldPathsByTag.emplace(tag, std::move(fieldPath));
+        const auto [existing, inserted] = fieldPathsByTag.emplace(tag, fieldPath);
         if (!inserted) {
             throw std::invalid_argument("Structured protobuf field tag collision " + std::to_string(tag)
-                    + " between " + existing->second + " and " + path + "." + std::string(field->name()));
+                    + " between " + describeStructuredFieldPath(paths, existing->second)
+                    + " and " + describeStructuredFieldPath(paths, fieldPath));
         }
         taggedClusters.emplace_back(tag, makeStructuredFieldSuccessor(field));
     }
@@ -163,9 +192,10 @@ std::vector<std::pair<int, ZL_ClusteringConfig_TypeSuccessor>> structuredFieldCl
     taggedClusters.emplace_back(kStructuredFieldLengthTag, controlSuccessor);
     std::array<const google::protobuf::Descriptor*, kMaxStructuredSchemaDepth> ancestors{};
     size_t remainingPaths = kMaxStructuredFieldPaths;
-    std::unordered_map<int, std::string> fieldPathsByTag;
-    collectStructuredFieldClusters(descriptor, kStructuredRootPathHash, std::string(descriptor->full_name()),
-            fieldPathsByTag, taggedClusters, ancestors, 0, remainingPaths);
+    std::vector<StructuredFieldPath> paths;
+    std::unordered_map<int, size_t> fieldPathsByTag;
+    collectStructuredFieldClusters(descriptor, kStructuredRootPathHash, kRootFieldPath,
+            paths, fieldPathsByTag, taggedClusters, ancestors, 0, remainingPaths);
     return taggedClusters;
 }
 

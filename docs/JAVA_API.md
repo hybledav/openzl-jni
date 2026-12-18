@@ -99,7 +99,9 @@ Pure format conversions and explicit graph conversions do not collect samples.
 Use `OpenZLProtobuf.convertUntrained(...)` for a conversion without automatic
 collection or an automatically trained graph. `configureTraining(messageType, 0)`
 disables training across threads for that type, releases queued samples and
-removes its automatically trained graph. A training attempt already running
+removes the registry's automatically trained graph. Each thread discards a cached
+trained serializer on its next conversion or graph lookup for that type; an idle
+thread can retain its serializer until then or until thread termination. A training attempt already running
 must return before it releases the raw corpus, and its result is discarded.
 A positive minimum in 1..24 re-enables training. `automaticTrainingStatus(messageType)`
 reports queued and in-flight sample counts and bytes, graph publication, lifetime

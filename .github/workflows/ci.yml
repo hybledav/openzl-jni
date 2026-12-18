@@ -331,6 +331,10 @@ jobs:
               exit 1
             fi
           done
+          c++ -std=c++17 -I"$PWD/JNI" -I"$src" -I"$src/include" -I"$src/cpp/include" \
+            -I"$build/include" -I"$build/cpp/include" scripts/validation/ProtobufLayoutTagTest.cpp \
+            -L"$PWD/cmake_build/cli" -Wl,-rpath,"$PWD/cmake_build/cli" -lopenzl_jni -o "$folder/layout-tag-test"
+          "$folder/layout-tag-test"
 
       - name: Upload native validation diagnostics
         if: always()
