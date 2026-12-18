@@ -242,10 +242,13 @@ jobs:
           protobuf="$HOME/.m2/repository/com/google/protobuf/protobuf-java/4.32.0/protobuf-java-4.32.0.jar"
           javac --release 11 -cp "$base" -d "$folder" scripts/validation/NativeIdentity.java
           java -cp "$folder:$base:$native:$protobuf" NativeIdentity
-          java -cp "$folder:$base:$folder/native.jar:$protobuf" NativeIdentity mismatch
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity write-graph "$folder/graph.bin"
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity profile
+          java -cp "$folder:$base:$native:$protobuf" NativeIdentity serialized "$folder/graph.bin"
+          java -cp "$folder:$base:$folder/native.jar:$protobuf" NativeIdentity mismatch "$folder/graph.bin"
           mkdir -p "$folder/old-native"
           unzip -p "$folder/native.jar" lib/linux_amd64/libopenzl_jni.so > "$folder/old-native/libopenzl_jni.so"
-          java -Djava.library.path="$folder/old-native" -cp "$folder:$base:$protobuf" NativeIdentity mismatch
+          java -Djava.library.path="$folder/old-native" -cp "$folder:$base:$protobuf" NativeIdentity mismatch "$folder/graph.bin"
 
       - name: Verify packaged JNI exports
         shell: bash

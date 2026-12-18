@@ -325,18 +325,18 @@ JNIEXPORT jobjectArray JNICALL Java_io_github_hybledav_OpenZLCompressor_trainNat
 
 /*
  * Class:     io_github_hybledav_OpenZLCompressor
- * Method:    compressWithProfileNative
+ * Method:    compressWithProfileCheckedNative
  * Signature: (Ljava/lang/String;[B)[B
  */
-JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileNative
+JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileCheckedNative
   (JNIEnv *, jclass, jstring, jbyteArray);
 
 /*
  * Class:     io_github_hybledav_OpenZLCompressor
- * Method:    compressWithSerializedNative
+ * Method:    compressWithSerializedCheckedNative
  * Signature: (Ljava/lang/String;[B[B)[B
  */
-JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedNative
+JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedCheckedNative
   (JNIEnv *, jclass, jstring, jbyteArray, jbyteArray);
 
 /*

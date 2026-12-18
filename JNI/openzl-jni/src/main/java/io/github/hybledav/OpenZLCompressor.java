@@ -614,9 +614,22 @@ public class OpenZLCompressor implements AutoCloseable {
     private static native byte[][] trainNative(String profileName, byte[][] inputs,
             int maxTimeSecs, int threads, int numSamples, boolean pareto);
 
-    // Helpers for tests: compress using a profile (untrained) and using a serialized (trained) compressor
-    public static native byte[] compressWithProfileNative(String profileName, byte[] input);
-    public static native byte[] compressWithSerializedNative(String profileName, byte[] serializedCompressor, byte[] input);
+    // Keep the historical public signatures. Like the other entry points, these
+    // helpers must verify the native library even when called before construction.
+    public static byte[] compressWithProfileNative(String profileName, byte[] input) {
+        OpenZLNative.load();
+        return compressWithProfileCheckedNative(profileName, input);
+    }
+
+    public static byte[] compressWithSerializedNative(
+            String profileName, byte[] serializedCompressor, byte[] input) {
+        OpenZLNative.load();
+        return compressWithSerializedCheckedNative(profileName, serializedCompressor, input);
+    }
+
+    private static native byte[] compressWithProfileCheckedNative(String profileName, byte[] input);
+    private static native byte[] compressWithSerializedCheckedNative(
+            String profileName, byte[] serializedCompressor, byte[] input);
 
     /**
      * Trains self-contained graphs, staging the input files as described by

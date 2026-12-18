@@ -1,5 +1,6 @@
 #include "OpenZLCompressor.h"
 #include "OpenZLNativeSupport.h"
+#include "OpenZLLegacyJni.h"
 #include "absl/strings/escaping.h"
 #include "openzl/cpp/CParam.hpp"
 #include "openzl/cpp/CCtx.hpp"
@@ -850,7 +851,7 @@ cleanup:
 }
 
 // These entry points retain the legacy byte[][] API while honoring saved parameters.
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileNative(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileCheckedNative(
         JNIEnv* env, jclass, jstring profileName, jbyteArray input) try
 {
     if (!profileName || !input) {
@@ -887,7 +888,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
     return nullptr;
 }
 
-extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedNative(
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedCheckedNative(
         JNIEnv* env, jclass, jstring profileName, jbyteArray serialized, jbyteArray input) try
 {
     if (!profileName || !serialized || !input) {
@@ -922,6 +923,22 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor
 } catch (...) {
     translateOpenZLException(env, "compressWithSerialized");
     return nullptr;
+}
+
+// Older Java releases still declare these methods as native. Their symbols
+// remain available, while the current Java wrappers verify identity first.
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithProfileNative(
+        JNIEnv* env, jclass cls, jstring profileName, jbyteArray input)
+{
+    return Java_io_github_hybledav_OpenZLCompressor_compressWithProfileCheckedNative(
+            env, cls, profileName, input);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedNative(
+        JNIEnv* env, jclass cls, jstring profileName, jbyteArray serialized, jbyteArray input)
+{
+    return Java_io_github_hybledav_OpenZLCompressor_compressWithSerializedCheckedNative(
+            env, cls, profileName, serialized, input);
 }
 
 namespace {
