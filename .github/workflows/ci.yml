@@ -338,7 +338,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: openzl-jni-${{ matrix.classifier }}
-          retention-days: ${{ startsWith(github.ref, 'refs/heads/release/openzl-jni-') && 30 || 7 }}
+          retention-days: ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/openzl-jni-')) && 30 || 7 }}
           if-no-files-found: error
           path: |
             JNI/openzl-jni/target/*${{ matrix.classifier }}*.jar
