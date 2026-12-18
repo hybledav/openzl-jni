@@ -24,6 +24,7 @@
 #include "tools/protobuf/mem.h"
 #include "CanonicalWireWriter.h"
 #include "ReconstructionBudget.h"
+#include "ProtobufLayoutMismatch.h"
 
 namespace openzl::protobuf::jni {
 namespace {
@@ -205,7 +206,7 @@ std::string decompressBoundedLegacyProtobuf(std::string_view frame, const Messag
     openzl::DCtx decoder;
     const auto outputs = decoder.decompress(frame);
     FieldStreams readers;
-    if (!openFieldStreams(outputs, readers)) throw std::runtime_error("Unexpected output type");
+    if (!openFieldStreams(outputs, readers)) throw ProtobufLayoutMismatch("Unexpected output type");
 
     std::string result;
     const auto* descriptor = prototype.GetDescriptor();

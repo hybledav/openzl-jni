@@ -38,6 +38,7 @@
 #include "protobuf/ExplicitCompressorCache.h"
 #include "protobuf/StructuredProto.h"
 #include "protobuf/GenericWireDecode.h"
+#include "protobuf/ProtobufLayoutMismatch.h"
 #include "tools/training/train.h"
 #include "tools/training/train_exceptions.h"
 #include "tools/training/train_params.h"
@@ -46,6 +47,15 @@
 #include "tools/training/utils/utils.h"
 
 namespace {
+void throwLayoutMismatch(JNIEnv* env, const char* message) noexcept
+{
+    if (env->ExceptionCheck()) return;
+    auto clazz = env->FindClass("io/github/hybledav/OpenZLLayoutMismatchException");
+    if (clazz == nullptr) return;
+    env->ThrowNew(clazz, message);
+    env->DeleteLocalRef(clazz);
+}
+
 enum class Protocol : jint {
     Proto = 0,
     Zl    = 1,
@@ -1402,6 +1412,9 @@ jbyteArray decompressStructuredPayload(
         auto& message = reusableMessage(typeName);
         return makeByteArray(env, openzl::protobuf::decompressStructuredProto(compressed, message, maxWireBytes,
                 maxReconstructionBytes));
+    } catch (const openzl::protobuf::jni::ProtobufLayoutMismatch& ex) {
+        throwLayoutMismatch(env, ex.what());
+        return nullptr;
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
         return nullptr;
@@ -1544,6 +1557,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLProtobuf_d
                 static_cast<size_t>(maxWireBytes), static_cast<size_t>(maxReconstructionBytes)));
     } catch (const std::bad_alloc&) {
         throwNew(env, JniRefs().outOfMemoryError, "Native allocation failed");
+        return nullptr;
+    } catch (const openzl::protobuf::jni::ProtobufLayoutMismatch& ex) {
+        throwLayoutMismatch(env, ex.what());
         return nullptr;
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
@@ -1986,6 +2002,9 @@ jbyteArray reconstructStructuredPayload(JNIEnv* env, jlong address, jstring mess
         openzl::protobuf::reconstructStructuredProtoTo(frame->outputs, message, proto, maxWireBytes,
                 maxReconstructionBytes);
         return makeByteArray(env, proto);
+    } catch (const openzl::protobuf::jni::ProtobufLayoutMismatch& ex) {
+        throwLayoutMismatch(env, ex.what());
+        return nullptr;
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
         return nullptr;
@@ -2069,6 +2088,9 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
         }
         env->SetIntArrayRegion(length, 0, 1, &size);
         return bytes;
+    } catch (const openzl::protobuf::jni::ProtobufLayoutMismatch& ex) {
+        throwLayoutMismatch(env, ex.what());
+        return nullptr;
     } catch (const std::exception& ex) {
         throwIllegalState(env, ex.what());
         return nullptr;

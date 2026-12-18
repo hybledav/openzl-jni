@@ -59,6 +59,36 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void distinguishesLayoutMismatchFromCorruptionAndReconstructionFailure() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        var input = new OpenZLStructuredProtoInputs();
+        int tag = OpenZLStructuredProtoInputs.fieldTag(OpenZLStructuredProtoInputs.rootPathHash(), 2);
+        input.writeBytesField(2, tag, ByteString.copyFrom(PAYLOAD));
+        input.writeStop();
+        byte[] expected = DynamicMessage.newBuilder(batch)
+                .setField(batch.findFieldByNumber(2), ByteString.copyFrom(PAYLOAD)).build().toByteArray();
+        byte[] structured = OpenZLStructuredProtobuf.compress(input, null, batch);
+        byte[] legacy = OpenZLProtobuf.convertUntrained(expected, OpenZLProtobuf.Protocol.PROTO,
+                OpenZLProtobuf.Protocol.ZL, batch.getFullName());
+
+        assertThrows(OpenZLLayoutMismatchException.class,
+                () -> OpenZLStructuredProtobuf.decompress(legacy, batch, 1024, WORKING_LIMIT));
+        assertThrows(OpenZLLayoutMismatchException.class,
+                () -> OpenZLProtobuf.decompress(structured, batch, 1024, WORKING_LIMIT));
+        OpenZLDecodedStreams.visit(legacy, new OpenZLDecodedStreams.Workspace(4096),
+                OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY, opened -> {
+                    assertThrows(OpenZLLayoutMismatchException.class,
+                            () -> OpenZLStructuredProtobuf.reconstruct(opened, batch, 1024, WORKING_LIMIT));
+                    return null;
+                });
+        assertEquals(IllegalStateException.class, assertThrows(IllegalStateException.class,
+                () -> OpenZLStructuredProtobuf.decompress(Arrays.copyOf(structured, structured.length - 1),
+                        batch, 1024, WORKING_LIMIT)).getClass());
+        assertEquals(IllegalStateException.class, assertThrows(IllegalStateException.class,
+                () -> OpenZLStructuredProtobuf.decompress(structured, batch, 1, WORKING_LIMIT)).getClass());
+    }
+
+    @Test
     void normalizesOverwrittenValuesWithinTheReconstructionBudget() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);

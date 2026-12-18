@@ -1,6 +1,7 @@
 #include "StructuredProto.h"
 #include "CanonicalWireWriter.h"
 #include "ReconstructionBudget.h"
+#include "ProtobufLayoutMismatch.h"
 
 #include <algorithm>
 #include <array>
@@ -664,7 +665,7 @@ StructuredDecodedFrame indexStructuredOutputs(const std::vector<openzl::Output>&
                 details += wordsBuf;
             }
         }
-        throw std::runtime_error(details);
+        throw jni::ProtobufLayoutMismatch(details);
     }
     constexpr size_t controlHeaderWords = 2;
     frame.remainingTypeWords = frame.fieldTypes->bytes.size() / sizeof(uint32_t) - controlHeaderWords;
