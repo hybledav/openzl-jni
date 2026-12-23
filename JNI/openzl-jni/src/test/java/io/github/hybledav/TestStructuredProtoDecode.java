@@ -28,6 +28,28 @@ class TestStructuredProtoDecode {
     private static final long WORKING_LIMIT = 1024 * 1024;
 
     @Test
+    void nestedVisitorsAndFailuresKeepTheirOwnDecodedStreams() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        int key = OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY;
+        var workspace = new OpenZLDecodedStreams.Workspace(4096);
+        byte[] outer = OpenZLStructuredProtobuf.compress(sample(false), null, batch);
+        byte[] inner = OpenZLStructuredProtobuf.compress(sample(true), null, batch);
+        byte[] expected = OpenZLStructuredProtobuf.decompress(outer, batch);
+        for (int i = 0; i < 4; i++) {
+            assertThrows(IllegalStateException.class, () -> OpenZLDecodedStreams.visit(
+                    inner, workspace, key, frame -> { throw new IllegalStateException("visitor"); }));
+            byte[] actual = OpenZLDecodedStreams.visit(outer, workspace, key, frame -> {
+                var nested = new OpenZLDecodedStreams.Workspace(4096);
+                Integer count = OpenZLDecodedStreams.visit(inner, nested, key, OpenZLDecodedStreams.Frame::packedSize);
+                assertTrue(count > 0);
+                return OpenZLStructuredProtobuf.reconstruct(frame, batch, expected.length, WORKING_LIMIT);
+            });
+            assertArrayEquals(expected, actual);
+        }
+    }
+
+    @Test
     void enforcesStreamAndProtobufLimitsForValidFrames() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);

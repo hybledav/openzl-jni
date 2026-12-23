@@ -14,11 +14,12 @@ struct TypedFrame {
     DCtx decoder;
     std::vector<Output> outputs;
 
-    TypedFrame(std::string compressed, size_t count)
-            : input(std::move(compressed)), outputs(count)
+    void decode(size_t count)
     {
+        outputs.resize(count);
         decoder.decompress(outputs, input);
     }
+
 };
 
 } // namespace openzl::jni

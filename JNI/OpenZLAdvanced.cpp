@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -294,6 +295,37 @@ struct TypedStreamSpec {
 } // namespace
 
 namespace {
+// Keep at most one idle frame across threads. Nested visitors and concurrent
+// calls own distinct contexts. Never hold the cache lock while decoding.
+using FramePtr = std::unique_ptr<openzl::jni::TypedFrame>;
+std::mutex idleMutex;
+FramePtr idleFrame;
+
+FramePtr acquireFrame()
+{
+    {
+        std::lock_guard<std::mutex> lock(idleMutex);
+        if (idleFrame) return std::move(idleFrame);
+    }
+    return std::make_unique<openzl::jni::TypedFrame>();
+}
+
+void releaseFrame(FramePtr frame) noexcept
+{
+    // Only successfully opened frames reach closeNative. Failed decodes
+    // destroy their context on the open path. Drop unusually large storage.
+    if (!frame || frame->input.capacity() > 65536 || frame->outputs.capacity() > 64) return;
+    frame->outputs.clear();
+    frame->input.clear();
+    try {
+        frame->decoder.resetParameters();
+        std::lock_guard<std::mutex> lock(idleMutex);
+        if (!idleFrame) idleFrame = std::move(frame);
+    } catch (...) {
+        // Reuse is optional. Destruction remains safe during exception unwinding.
+    }
+}
+
 jint openTypedFrame(
         JNIEnv* env,
         jbyteArray compressed,
@@ -315,7 +347,8 @@ jint openTypedFrame(
         }
         using FrameInfo = std::unique_ptr<ZL_FrameInfo, decltype(&ZL_FrameInfo_free)>;
         FrameInfo info(ZL_FrameInfo_create(prefix.data(), prefixSize), ZL_FrameInfo_free);
-        std::string fullInput;
+        auto frame = acquireFrame();
+        auto& fullInput = frame->input;
         const auto readRest = [&] {
             fullInput.resize(inputSize);
             std::memcpy(fullInput.data(), prefix.data(), prefixSize);
@@ -339,7 +372,7 @@ jint openTypedFrame(
 
         if (inputSize > prefixSize && fullInput.empty()) readRest();
         if (fullInput.empty()) fullInput.assign(prefix.data(), prefixSize);
-        auto frame = std::make_unique<openzl::jni::TypedFrame>(std::move(fullInput), count);
+        frame->decode(count);
         const auto& outputs = frame->outputs;
         auto publish = [&] (jint size) {
             jlong ptr = reinterpret_cast<jlong>(frame.get());
@@ -427,7 +460,7 @@ extern "C" JNIEXPORT jint JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_o
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLDecodedStreams_closeNative(
         JNIEnv*, jclass, jlong address)
 {
-    delete reinterpret_cast<openzl::jni::TypedFrame*>(address);
+    releaseFrame(FramePtr(reinterpret_cast<openzl::jni::TypedFrame*>(address)));
 }
 
 extern "C" JNIEXPORT void JNICALL Java_io_github_hybledav_OpenZLCompressor_setOptionsNative(
