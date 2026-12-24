@@ -345,6 +345,10 @@ jint openTypedFrame(
             jlong ptr = reinterpret_cast<jlong>(frame.get());
             env->SetLongArrayRegion(opened, 0, 1, &ptr);
             checkJava(env);
+            // Only cache successful small frames. These are admission
+            // thresholds, not a bound on native allocations.
+            frame->reusable = size >= 0 && size <= 256 * 1024
+                    && inputSize <= 64 * 1024 && count <= 64;
             frame.release();
             return size;
         };
