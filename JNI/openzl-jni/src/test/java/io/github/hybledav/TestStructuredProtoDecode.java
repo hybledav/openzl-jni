@@ -333,6 +333,41 @@ class TestStructuredProtoDecode {
     }
 
     @Test
+    void keepsOuterFrameAliveAcrossNestedTrainedVisitsAndDecodeFailures() throws Exception {
+        var batch = testSchema().findMessageTypeByName("Batch");
+        OpenZLProtobuf.registerSchema(batch);
+        var first = sample(false);
+        var second = sample(true);
+        var options = new TrainOptions();
+        options.numSamples = 2;
+        var graphs = OpenZLStructuredProtobuf.train(
+                new byte[][] {first.snapshot(), second.snapshot()}, options, batch);
+        assertTrue(graphs.length > 0);
+        byte[] outer = OpenZLStructuredProtobuf.compress(first, graphs[0], batch);
+        byte[] inner = OpenZLStructuredProtobuf.compress(second, graphs[0], batch);
+        byte[] expectedOuter = OpenZLStructuredProtobuf.decompress(outer, batch);
+        byte[] expectedInner = OpenZLStructuredProtobuf.decompress(inner, batch);
+        int key = OpenZLStructuredProtobuf.FIELD_STREAM_TAG_METADATA_KEY;
+        var a = new OpenZLDecodedStreams.Workspace(4096);
+        var b = new OpenZLDecodedStreams.Workspace(4096);
+        for (int i = 0; i < 3; i++) {
+            byte[] actual = OpenZLDecodedStreams.visit(outer, a, key, opened -> {
+                byte[] nested = OpenZLDecodedStreams.visit(inner, b, key, frame ->
+                        OpenZLStructuredProtobuf.reconstruct(frame, batch, expectedInner.length, WORKING_LIMIT));
+                assertArrayEquals(expectedInner, nested);
+                return OpenZLStructuredProtobuf.reconstruct(opened, batch, expectedOuter.length, WORKING_LIMIT);
+            });
+            assertArrayEquals(expectedOuter, actual);
+        }
+
+        assertThrows(IllegalStateException.class, () ->
+                OpenZLDecodedStreams.visit(inner, inner.length - 1, b, key, frame -> frame.packedSize()));
+        byte[] recovered = OpenZLDecodedStreams.visit(outer, a, key, frame ->
+                OpenZLStructuredProtobuf.reconstruct(frame, batch, expectedOuter.length, WORKING_LIMIT));
+        assertArrayEquals(expectedOuter, recovered);
+    }
+
+    @Test
     void trainsWithVaryingSnapshotSizes() throws Exception {
         var batch = testSchema().findMessageTypeByName("Batch");
         OpenZLProtobuf.registerSchema(batch);
