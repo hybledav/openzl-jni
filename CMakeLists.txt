@@ -139,6 +139,9 @@ target_link_libraries(openzl_jni PRIVATE
     protobuf_serializer
     protobuf::libprotobuf
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(openzl_jni PRIVATE "LINKER:-Bsymbolic-functions")
+endif()
 if(WIN32)
     target_link_libraries(openzl_jni PRIVATE xgboost dmlc xgboost dmlc)
 endif()
