@@ -147,7 +147,21 @@ target_link_libraries(openzl_jni PRIVATE
     protobuf::libprotobuf
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    target_link_options(openzl_jni PRIVATE "LINKER:-Bsymbolic-functions")
+    # Keep the five LD_PRELOAD targets in scripts/validation/Native*Faults.cpp
+    # interposable. Match C++ Itanium prefixes to allow for STL and ABI tags.
+    set(jni_dynamic_list "${CMAKE_CURRENT_BINARY_DIR}/jni-interposable.list")
+    file(CONFIGURE OUTPUT "${jni_dynamic_list}" CONTENT [=[
+{
+    ZL_CCtx_resetParameters;
+    ZL_CCtx_setDataArena;
+    ZL_SDDL_setupProfile;
+    _ZNK6openzl10Compressor15serializeToJson*;
+    _ZN6openzl8training5trainE*;
+};
+]=] @ONLY)
+    set_property(TARGET openzl_jni APPEND PROPERTY LINK_DEPENDS "${jni_dynamic_list}")
+    target_link_options(openzl_jni PRIVATE
+        "LINKER:-Bsymbolic-functions" "LINKER:--dynamic-list=${jni_dynamic_list}")
 endif()
 if(WIN32)
     target_link_libraries(openzl_jni PRIVATE xgboost dmlc xgboost dmlc)
