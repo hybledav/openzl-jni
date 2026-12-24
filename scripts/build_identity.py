@@ -11,6 +11,7 @@ PATTERNS = (
     "CMakeLists.txt",
     "cmake/*.cmake",
     "cmake/release-version.txt",
+    "JNI/*.c",
     "JNI/*.cpp",
     "JNI/*.h",
     "JNI/compressor/**/*",

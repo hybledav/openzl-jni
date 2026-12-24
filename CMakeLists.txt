@@ -40,6 +40,7 @@ set(OPENZL_VERSION "${CMAKE_MATCH_1}")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 file(GLOB CONFIGURE_ID_FILES CONFIGURE_DEPENDS
     "${PROJECT_SOURCE_DIR}/cmake/*.cmake"
+    "${PROJECT_SOURCE_DIR}/JNI/*.c"
     "${PROJECT_SOURCE_DIR}/JNI/*.cpp"
     "${PROJECT_SOURCE_DIR}/JNI/*.h")
 file(GLOB_RECURSE CONFIGURE_ID_SUBFILES CONFIGURE_DEPENDS
@@ -65,6 +66,12 @@ FetchContent_Declare(
   PATCH_COMMAND ${CMAKE_COMMAND} -DOPENZL_SOURCE_DIR=<SOURCE_DIR> -P ${PROJECT_SOURCE_DIR}/cmake/patch_openzl_windows_xgboost.cmake
 )
 FetchContent_MakeAvailable(openzl)
+
+# Keep the private arena query in the same translation unit as ZL_DCtx_s.
+set_source_files_properties("${openzl_SOURCE_DIR}/src/openzl/decompress/decompress2.c"
+    TARGET_DIRECTORY openzl PROPERTIES HEADER_FILE_ONLY TRUE)
+target_sources(openzl PRIVATE "${PROJECT_SOURCE_DIR}/JNI/OpenZLDecoderBudget.c")
+
 include("${PROJECT_SOURCE_DIR}/cmake/patch_openzl_protobuf_context.cmake")
 
 if(WIN32 AND TARGET xgboost_external AND TARGET xgboost AND TARGET dmlc)
@@ -139,6 +146,9 @@ target_link_libraries(openzl_jni PRIVATE
     protobuf_serializer
     protobuf::libprotobuf
 )
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(openzl_jni PRIVATE "LINKER:-Bsymbolic-functions")
+endif()
 if(WIN32)
     target_link_libraries(openzl_jni PRIVATE xgboost dmlc xgboost dmlc)
 endif()
@@ -154,3 +164,13 @@ endif()
 
 # Record the selected compiler for runtime notice collection.
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/native-compiler.txt" CONTENT "${CMAKE_CXX_COMPILER}\n")
+
+# Native-only fixture exercises cache admission without exporting JNI test hooks.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    add_executable(decoder_budget_test EXCLUDE_FROM_ALL
+        scripts/validation/DecoderBudgetFixture.c
+        scripts/validation/DecoderBudgetTest.cpp)
+    target_include_directories(decoder_budget_test PRIVATE "${PROJECT_SOURCE_DIR}/JNI")
+    target_link_libraries(decoder_budget_test PRIVATE openzl_cpp openzl Threads::Threads)
+endif()

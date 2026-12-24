@@ -21,10 +21,11 @@ class BuildIdentityTest(unittest.TestCase):
             binary.parent.mkdir(parents=True)
             binary.write_bytes(b"old library")
             self.assertEqual(original, build_id(root))
-            native = root / "JNI/OpenZL.cpp"
-            native.write_bytes(b"a\n")
-            self.assertNotEqual(original, build_id(root))
-            native.unlink()
+            for suffix in ("c", "cpp"):
+                native = root / f"JNI/OpenZL.{suffix}"
+                native.write_bytes(b"a\n")
+                self.assertNotEqual(original, build_id(root))
+                native.unlink()
             java.write_bytes(b"different\n")
             self.assertNotEqual(original, build_id(root))
 

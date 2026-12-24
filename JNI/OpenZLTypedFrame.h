@@ -3,10 +3,13 @@
 #include "openzl/cpp/DCtx.hpp"
 #include "openzl/cpp/Output.hpp"
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
+
+extern "C" int OpenZLJni_decoderFitsBudget(const ZL_DCtx* ctx, std::size_t remaining);
 
 namespace openzl::jni {
 
@@ -40,12 +43,19 @@ struct TypedFrame {
         decoder.decompress(outputs, input);
     }
 
+    static void releaseDecoder(DCtx decoder)
+    {
+        auto& idle = idleDecoder();
+        if (!idle && OpenZLJni_decoderFitsBudget(decoder.get(), 256 * 1024)) {
+            idle.emplace(std::move(decoder));
+        }
+    }
+
     ~TypedFrame()
     {
         if (!reusable) return;
         outputs.clear();
-        auto& idle = idleDecoder();
-        if (!idle) idle.emplace(std::move(decoder));
+        releaseDecoder(std::move(decoder));
     }
 };
 
