@@ -703,7 +703,7 @@ public final class OpenZLProtobuf {
         registerSchemaNative(descriptorSet);
     }
 
-    private static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
+    static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
             Descriptors.FileDescriptor file) {
         DescriptorProtos.FileDescriptorSet.Builder builder =
                 DescriptorProtos.FileDescriptorSet.newBuilder();
@@ -720,6 +720,12 @@ public final class OpenZLProtobuf {
         }
         builder.addFile(file.toProto());
         for (Descriptors.FileDescriptor dependency : file.getDependencies()) {
+            // Native protobuf provides descriptor.proto for custom options. Only skip the
+            // actual Java runtime singleton as an import. Explicit registrations and
+            // caller-provided files with the same name must still be validated.
+            if (dependency == DescriptorProtos.getDescriptor()) {
+                continue;
+            }
             collectFileDescriptors(dependency, builder, seen);
         }
     }
