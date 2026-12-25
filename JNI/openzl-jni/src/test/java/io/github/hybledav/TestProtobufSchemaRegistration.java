@@ -20,6 +20,27 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class TestProtobufSchemaRegistration {
     @Test
+    void importsRuntimeOptionsWithoutRedefiningTheNativeDescriptor() throws Exception {
+        var builtin = DescriptorProtos.getDescriptor();
+        var options = FileDescriptorProto.newBuilder().setName("registration_annotations.proto")
+                .setSyntax("proto2").setPackage("registration_annotations").addDependency(builtin.getName())
+                .addExtension(DescriptorProtos.FieldDescriptorProto.newBuilder()
+                        .setName("label").setExtendee(".google.protobuf.MethodOptions")
+                        .setNumber(51981).setType(Type.TYPE_STRING)).build();
+        var imported = Descriptors.FileDescriptor.buildFrom(options, new Descriptors.FileDescriptor[]{builtin});
+        var bundle = OpenZLProtobuf.buildDescriptorSet(imported);
+        assertTrue(bundle.getFileList().equals(List.of(options)));
+        assertTrue(OpenZLProtobuf.buildDescriptorSet(builtin).getFileList().equals(List.of(builtin.toProto())));
+
+        var changed = builtin.toProto().toBuilder()
+                .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("RegistrationConflict"))
+                .build();
+        var impostor = Descriptors.FileDescriptor.buildFrom(changed, new Descriptors.FileDescriptor[0]);
+        var bad = Descriptors.FileDescriptor.buildFrom(options, new Descriptors.FileDescriptor[]{impostor});
+        assertTrue(OpenZLProtobuf.buildDescriptorSet(bad).getFileList().equals(List.of(options, changed)));
+    }
+
+    @Test
     void acceptsEquivalentDescriptorsAndRejectsSameNameWithDifferentFields() throws Exception {
         var original = eventFile("events.proto", "registration_events", Type.TYPE_INT32);
         var type = descriptor(original);
