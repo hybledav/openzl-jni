@@ -684,6 +684,11 @@ public final class OpenZLProtobuf {
         registerSchema(descriptor.getFile());
     }
 
+    /**
+     * Registers a file and its imports using the same built-in descriptor handling as
+     * {@link #registerSchema(Descriptors.Descriptor)}.
+     * @throws IllegalArgumentException if a file name is already registered with a different schema
+     */
     public static void registerSchema(Descriptors.FileDescriptor fileDescriptor) {
         Objects.requireNonNull(fileDescriptor, "fileDescriptor");
         if (REGISTERED_DESCRIPTORS.contains(fileDescriptor)) {
@@ -706,7 +711,7 @@ public final class OpenZLProtobuf {
         registerSchemaNative(descriptorSet);
     }
 
-    private static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
+    static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
             Descriptors.FileDescriptor file) {
         DescriptorProtos.FileDescriptorSet.Builder builder =
                 DescriptorProtos.FileDescriptorSet.newBuilder();

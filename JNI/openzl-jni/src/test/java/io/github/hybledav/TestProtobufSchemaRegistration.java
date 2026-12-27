@@ -15,6 +15,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +33,8 @@ class TestProtobufSchemaRegistration {
         var service = FileDescriptorProto.newBuilder().setName("registration_service.proto")
                 .addDependency(options.getName()).build();
         var root = Descriptors.FileDescriptor.buildFrom(service, new Descriptors.FileDescriptor[]{imported});
+        // Also detect a redundant import when the Java and native definitions happen to match.
+        assertEquals(List.of(service, options), OpenZLProtobuf.buildDescriptorSet(root).getFileList());
         OpenZLProtobuf.registerSchema(root);
         OpenZLProtobuf.registerSchema(imported);
     }
