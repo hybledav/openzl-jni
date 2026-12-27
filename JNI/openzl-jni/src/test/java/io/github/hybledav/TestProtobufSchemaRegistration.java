@@ -1,5 +1,6 @@
 package io.github.hybledav;
 
+import com.google.protobuf.AnyProto;
 import com.google.protobuf.DescriptorProtos;
 import com.google.protobuf.DescriptorProtos.FieldDescriptorProto.Type;
 import com.google.protobuf.DescriptorProtos.FileDescriptorProto;
@@ -28,16 +29,26 @@ class TestProtobufSchemaRegistration {
                         .setName("label").setExtendee(".google.protobuf.MethodOptions")
                         .setNumber(51981).setType(Type.TYPE_STRING)).build();
         var imported = Descriptors.FileDescriptor.buildFrom(options, new Descriptors.FileDescriptor[]{builtin});
-        var bundle = OpenZLProtobuf.buildDescriptorSet(imported);
-        assertTrue(bundle.getFileList().equals(List.of(options)));
-        assertTrue(OpenZLProtobuf.buildDescriptorSet(builtin).getFileList().equals(List.of(builtin.toProto())));
+        var service = FileDescriptorProto.newBuilder().setName("registration_service.proto")
+                .addDependency(options.getName()).build();
+        var root = Descriptors.FileDescriptor.buildFrom(service, new Descriptors.FileDescriptor[]{imported});
+        OpenZLProtobuf.registerSchema(root);
+        OpenZLProtobuf.registerSchema(imported);
+    }
 
+    @Test
+    void validatesCallerSuppliedDescriptorProtoEvenWhenImported() throws Exception {
+        var builtin = DescriptorProtos.getDescriptor();
         var changed = builtin.toProto().toBuilder()
                 .addMessageType(DescriptorProtos.DescriptorProto.newBuilder().setName("RegistrationConflict"))
                 .build();
         var impostor = Descriptors.FileDescriptor.buildFrom(changed, new Descriptors.FileDescriptor[0]);
-        var bad = Descriptors.FileDescriptor.buildFrom(options, new Descriptors.FileDescriptor[]{impostor});
-        assertTrue(OpenZLProtobuf.buildDescriptorSet(bad).getFileList().equals(List.of(options, changed)));
+        var file = FileDescriptorProto.newBuilder().setName("registration_impostor.proto")
+                .addDependency(builtin.getName()).build();
+        var bad = Descriptors.FileDescriptor.buildFrom(file, new Descriptors.FileDescriptor[]{impostor});
+        assertConflict(() -> OpenZLProtobuf.registerSchema(bad), builtin.getName());
+        assertConflict(() -> OpenZLProtobuf.registerSchema(impostor), builtin.getName());
+        assertConflict(() -> OpenZLProtobuf.registerSchema(bundle(changed)), builtin.getName());
     }
 
     @Test
@@ -62,10 +73,17 @@ class TestProtobufSchemaRegistration {
     }
 
     @Test
-    void acceptsTheJavaGeneratedDefinitionOfANativeGeneratedFile() {
-        var descriptor = DescriptorProtos.getDescriptor();
-        OpenZLProtobuf.registerSchema(descriptor);
-        OpenZLProtobuf.registerSchema(bundle(descriptor.toProto()));
+    void resolvesTheRuntimeDescriptorAsARootUsingTheNativeSchema() {
+        var type = FileDescriptorProto.getDescriptor();
+        OpenZLProtobuf.registerSchema(DescriptorProtos.getDescriptor());
+        var wire = FileDescriptorProto.newBuilder().setName("registration_root.proto").build().toByteArray();
+        assertArrayEquals(wire, OpenZLProtobuf.convert(
+                wire, OpenZLProtobuf.Protocol.PROTO, OpenZLProtobuf.Protocol.PROTO, type));
+    }
+
+    @Test
+    void acceptsAnEquivalentSerializedGeneratedFile() {
+        OpenZLProtobuf.registerSchema(bundle(AnyProto.getDescriptor().toProto()));
     }
 
     @Test

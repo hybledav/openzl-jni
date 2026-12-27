@@ -673,7 +673,10 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Registers all descriptors reachable from the supplied descriptor.
+     * Registers the schema and its dependencies. The Java runtime's built-in
+     * {@code google/protobuf/descriptor.proto} resolves to the native runtime's
+     * definition, including when registered directly. Caller-supplied definitions
+     * and serialized descriptor sets are still checked for conflicts.
      * @throws IllegalArgumentException if a file name is already registered with a different schema
      */
     public static void registerSchema(Descriptors.Descriptor descriptor) {
@@ -703,11 +706,14 @@ public final class OpenZLProtobuf {
         registerSchemaNative(descriptorSet);
     }
 
-    static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
+    private static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
             Descriptors.FileDescriptor file) {
         DescriptorProtos.FileDescriptorSet.Builder builder =
                 DescriptorProtos.FileDescriptorSet.newBuilder();
         Set<Descriptors.FileDescriptor> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        // Native protobuf already owns descriptor.proto. Treat only the Java runtime
+        // singleton as present: an independent definition with the same name must be checked.
+        seen.add(DescriptorProtos.getDescriptor());
         collectFileDescriptors(file, builder, seen);
         return builder.build();
     }
@@ -720,12 +726,6 @@ public final class OpenZLProtobuf {
         }
         builder.addFile(file.toProto());
         for (Descriptors.FileDescriptor dependency : file.getDependencies()) {
-            // Native protobuf provides descriptor.proto for custom options. Only skip the
-            // actual Java runtime singleton as an import. Explicit registrations and
-            // caller-provided files with the same name must still be validated.
-            if (dependency == DescriptorProtos.getDescriptor()) {
-                continue;
-            }
             collectFileDescriptors(dependency, builder, seen);
         }
     }
