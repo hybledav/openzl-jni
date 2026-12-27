@@ -92,6 +92,10 @@ class TestProtobufSchemaRegistration {
     @Test
     void rejectsAnotherFileClaimingAGeneratedType() {
         var generated = DescriptorProtos.getDescriptor();
+        // Exercise the conflict after descriptor.proto has already been resolved as an import.
+        var importer = FileDescriptorProto.newBuilder().setName("registration_builtin_import.proto")
+                .addDependency(generated.getName()).build();
+        OpenZLProtobuf.registerSchema(bundle(importer));
         var addition = eventFile("registration_generated_package.proto", generated.getPackage(), Type.TYPE_INT32)
                 .toBuilder();
         addition.getMessageTypeBuilder(0).setName("FileDescriptorProto");

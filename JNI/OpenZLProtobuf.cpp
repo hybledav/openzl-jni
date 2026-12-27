@@ -901,11 +901,14 @@ private:
 
         google::protobuf::MergedDescriptorDatabase draftDatabase(draft.get(), &generated_db_);
         google::protobuf::DescriptorPool draftPool(&draftDatabase);
-        for (const auto& name : registeredNames) {
-            requireFile(draftPool, name);
-        }
+        // Check additions before replaying earlier imports. Loading descriptor.proto
+        // through a registered option extension first would make the pool reject a
+        // generated-symbol clash before we can report both conflicting files.
         for (const auto* file : additions) {
             checkGeneratedSymbols(requireFile(draftPool, file->name()));
+        }
+        for (const auto& name : registeredNames) {
+            requireFile(draftPool, name);
         }
         file_db_.publish(std::move(draft));
     }
