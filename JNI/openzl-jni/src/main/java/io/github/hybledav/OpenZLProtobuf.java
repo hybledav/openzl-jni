@@ -673,7 +673,10 @@ public final class OpenZLProtobuf {
     }
 
     /**
-     * Registers all descriptors reachable from the supplied descriptor.
+     * Registers the schema and its dependencies. The Java runtime's built-in
+     * {@code google/protobuf/descriptor.proto} resolves to the native runtime's
+     * definition, including when registered directly. Caller-supplied definitions
+     * and serialized descriptor sets are still checked for conflicts.
      * @throws IllegalArgumentException if a file name is already registered with a different schema
      */
     public static void registerSchema(Descriptors.Descriptor descriptor) {
@@ -681,6 +684,11 @@ public final class OpenZLProtobuf {
         registerSchema(descriptor.getFile());
     }
 
+    /**
+     * Registers a file and its imports using the same built-in descriptor handling as
+     * {@link #registerSchema(Descriptors.Descriptor)}.
+     * @throws IllegalArgumentException if a file name is already registered with a different schema
+     */
     public static void registerSchema(Descriptors.FileDescriptor fileDescriptor) {
         Objects.requireNonNull(fileDescriptor, "fileDescriptor");
         if (REGISTERED_DESCRIPTORS.contains(fileDescriptor)) {
@@ -703,11 +711,14 @@ public final class OpenZLProtobuf {
         registerSchemaNative(descriptorSet);
     }
 
-    private static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
+    static DescriptorProtos.FileDescriptorSet buildDescriptorSet(
             Descriptors.FileDescriptor file) {
         DescriptorProtos.FileDescriptorSet.Builder builder =
                 DescriptorProtos.FileDescriptorSet.newBuilder();
         Set<Descriptors.FileDescriptor> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+        // Native protobuf already owns descriptor.proto. Treat only the Java runtime
+        // singleton as present: an independent definition with the same name must be checked.
+        seen.add(DescriptorProtos.getDescriptor());
         collectFileDescriptors(file, builder, seen);
         return builder.build();
     }
