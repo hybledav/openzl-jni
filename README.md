@@ -110,11 +110,18 @@ on a separate validation partition. Register the message descriptor first.
 Pass trusted structured snapshots in stable order, the corresponding Protobuf
 sizes, the default graph (`null`) at index zero and distinct serialized graphs.
 Keep inputs immutable until the call returns. The caller must verify that the
-validation samples were excluded from fitting. Oversized inputs are rejected.
+validation samples were excluded from fitting. The partition flag records
+this assertion. The evaluator cannot inspect the training set. It checks
+decoded lanes against the trusted snapshots and candidate reconstructions
+against the default graph's canonical output. It receives original Protobuf
+lengths only, so byte identity with the producer's original serialization must
+be checked separately. Oversized inputs are rejected.
 
 Linux measures per-thread CPU and monotonic wall time for compression and
 typed decompression across six paired blocks. Copying, setup, correctness
 checks, Java message construction and transport are outside the clock intervals.
+Any nonpositive clock interval or thread CPU time exceeding its enclosing wall
+interval invalidates the batch. No clock value is clamped.
 Only `VALID` batches expose complete pairs and descriptive statistics through
 `summarize()`. The caller owns scoring and selection. Discard a batch reporting
 `INVARIANT_FAILURE` without retrying those graphs in another selector.

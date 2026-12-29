@@ -15,6 +15,9 @@ void require(bool condition)
 struct MockBackend {
     std::vector<int> calls;
     int failAt = -1;
+    bool mismatch = false;
+    bool impossibleEncode = false;
+    bool impossibleDecode = false;
     Status failure = Status::InvalidInput;
     Probe base{Status::Valid, 100, 0};
     Probe incumbent{Status::Valid, 101, 0};
@@ -34,7 +37,10 @@ struct MockBackend {
         calls.push_back(graph);
         Stats stats{Status::Valid, 100 + graph, 0, 3 * passes, 17, 19, 23, 29};
         if (static_cast<int>(calls.size()) == failAt) {
-            if (failure == Status::Valid) stats.decodeCpu = 0;
+            if (mismatch) ++stats.bytes;
+            if (impossibleEncode) stats.encodeCpu = stats.encodeWall + 1;
+            else if (impossibleDecode) stats.decodeCpu = stats.decodeWall + 1;
+            else if (failure == Status::Valid) stats.decodeCpu = 0;
             else return {failure};
         }
         return stats;
@@ -98,10 +104,30 @@ void checkDeclines()
         broken.failure = failure;
         broken.failAt = 9;
         const auto result = runBatch({3, 6, 1, true}, broken);
-        require(result.status == (failure == Status::Valid ? Status::InvariantFailure : failure));
+        require(result.status == (failure == Status::Valid ? Status::TimerFailure : failure));
         require(broken.calls.size() == 9);
         require(result.pairs.empty() && flatten(result)[8] == 0);
     }
+    for (const int failAt : {9, 10}) {
+        for (const bool encode : {true, false}) {
+            MockBackend broken;
+            broken.failAt = failAt;
+            broken.impossibleEncode = encode;
+            broken.impossibleDecode = !encode;
+            const auto result = runBatch({3, 6, 1, true}, broken);
+            require(result.status == Status::TimerFailure);
+            require(result.pairs.empty() && flatten(result)[8] == 0);
+        }
+    }
+    MockBackend combined;
+    combined.failAt = 9;
+    combined.impossibleDecode = true;
+    combined.mismatch = true;
+    const auto invalid = runBatch({3, 6, 1, true}, combined);
+    require(invalid.status == Status::InvariantFailure && invalid.pairs.empty());
+    require(flatten(invalid)[8] == 0);
+    Stats equal{Status::Valid, 100, 0, 33, 17, 19, 17, 19};
+    require(clocksValid(equal));
     try {
         (void)add(std::numeric_limits<int64_t>::max(), 1);
         std::abort();

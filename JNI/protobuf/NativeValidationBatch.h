@@ -92,10 +92,20 @@ inline bool probeValid(const Probe& p, int n)
     if (p.status == Status::RawFallback) return p.bytes > 0 && p.fallbacks > 0 && p.fallbacks <= n;
     return p.bytes == -1 && p.fallbacks == -1;
 }
-inline bool statsValid(const Stats& s, const Probe& p, int64_t ops)
+// Each thread-CPU interval is enclosed by the matching wall interval.
+// Reject uncertain clock readings without clamping or scoring partial evidence.
+inline bool clocksValid(const Stats& s)
 {
-    return s.status == Status::Valid && s.bytes == p.bytes && s.fallbacks == 0 && s.ops == ops &&
-           s.encodeCpu > 0 && s.decodeCpu > 0 && s.encodeWall > 0 && s.decodeWall > 0;
+    return s.encodeCpu > 0 && s.decodeCpu > 0 &&
+           s.encodeCpu <= s.encodeWall && s.decodeCpu <= s.decodeWall;
+}
+inline Status observationStatus(const Stats& s, const Probe& p, int64_t ops)
+{
+    if (!validCode(s.status)) return Status::InvariantFailure;
+    if (s.status != Status::Valid) return s.status;
+    // A clock fault must never hide a known byte or count mismatch from the caller.
+    if (s.bytes != p.bytes || s.fallbacks != 0 || s.ops != ops) return Status::InvariantFailure;
+    return clocksValid(s) ? Status::Valid : Status::TimerFailure;
 }
 inline bool rejectedProbe(Status s)
 {
@@ -177,12 +187,11 @@ Batch runBatch(const Plan& p, Backend& backend)
                 int index = reference ? out.reference : candidate;
                 auto& stats = reference ? pair.reference : pair.challenger;
                 stats = backend.run(index, out.passes);
-                if (!statsValid(stats, out.probes[size_t(index)], ops)) {
+                auto status = observationStatus(stats, out.probes[size_t(index)], ops);
+                if (status != Status::Valid) {
                     // No partial observations if a clock failed or any invariant changed.
                     out.pairs.clear();
-                    out.status = stats.status != Status::Valid && validCode(stats.status)
-                                         ? stats.status
-                                         : Status::InvariantFailure;
+                    out.status = status;
                     return out;
                 }
             }

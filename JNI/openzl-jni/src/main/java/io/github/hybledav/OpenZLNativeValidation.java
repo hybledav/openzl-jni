@@ -41,7 +41,10 @@ public final class OpenZLNativeValidation {
 
     /**
      * Evaluate serialized graphs on the same validation partition. Inputs must remain immutable
-     * during this call. Registration and copying are outside all timed intervals.
+     * during this call. Registration and copying are outside all timed intervals. Checks compare
+     * decoded typed lanes with the supplied snapshots and reconstructed messages with the default
+     * graph's canonical output. Original Protobuf bytes and fitting records are unavailable here.
+     * The caller must establish the partition independently.
      *
      * @param snapshots complete structured snapshots with explicit message terminators
      * @param protobufSizes corresponding serialized lengths, used to check fallback
@@ -186,7 +189,9 @@ public final class OpenZLNativeValidation {
                         || encodeCpuNanos <= 0
                         || decodeCpuNanos <= 0
                         || encodeWallNanos <= 0
-                        || decodeWallNanos <= 0)
+                        || decodeWallNanos <= 0
+                        || encodeCpuNanos > encodeWallNanos
+                        || decodeCpuNanos > decodeWallNanos)
                     throw new IllegalStateException("invalid successful native observation");
             } else if (bytes != -1
                     || fallbacks != -1

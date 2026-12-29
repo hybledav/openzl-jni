@@ -157,7 +157,7 @@ class TestNativeValidation {
         long[] words = Arrays.copyOf(header, header.length + 19 * 6);
         for (int i = 0; i < 6; i++) {
             long[] row = {
-                1, i, i % 2, 0, 32, 0, 32, 32, 32, 64, 64, 0, 28, 0, 32, (i + 1) * 32, 64, 128, 128
+                1, i, i % 2, 0, 32, 0, 32, 32, 32, 64, 64, 0, 28, 0, 32, (i + 1) * 32, 64, 256, 128
             };
             System.arraycopy(row, 0, words, header.length + 19 * i, row.length);
         }
@@ -174,6 +174,17 @@ class TestNativeValidation {
                         IllegalStateException.class,
                         () -> OpenZLNativeValidation.parse(bad, graphs, 2, 0));
             }
+        }
+        // A late invalid arm must invalidate the entire batch, including earlier complete pairs.
+        for (int i : new int[] {7, 8, 15, 16}) {
+            int cpu = header.length + 5 * 19 + i;
+            var bad = words.clone();
+            bad[cpu] = bad[cpu + 2] + 1;
+            assertThrows(
+                    IllegalStateException.class,
+                    () -> OpenZLNativeValidation.parse(bad, graphs, 2, 0));
+            bad[cpu] = bad[cpu + 2];
+            assertEquals(6, OpenZLNativeValidation.parse(bad, graphs, 2, 0).pairs.size());
         }
         words[2] = Status.TIMER_FAILURE.ordinal();
         assertThrows(

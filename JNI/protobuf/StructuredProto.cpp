@@ -1266,7 +1266,8 @@ auto measureValidation(F&& f, int64_t& cpu, int64_t& wall)
     auto cpuEnd = validationThreadCpuNanos();
     auto wallEnd = std::chrono::steady_clock::now();
     auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallStart).count();
-    if (cpuEnd <= cpuStart || elapsed <= 0) throw EvaluationTimerFailure("validation clock monotonicity");
+    if (cpuEnd <= cpuStart || elapsed <= 0 || cpuEnd - cpuStart > elapsed)
+        throw EvaluationTimerFailure("validation clock interval");
     cpu = validation::add(cpu, cpuEnd - cpuStart);
     wall = validation::add(wall, elapsed);
     return value;
