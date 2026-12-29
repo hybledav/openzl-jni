@@ -1,17 +1,22 @@
 #include "StructuredProto.h"
+#include "OpenZLTypedFrame.h"
+#include "openzl/cpp/FrameInfo.hpp"
 #include "CanonicalWireWriter.h"
 #include "ReconstructionBudget.h"
 #include "ProtobufLayoutMismatch.h"
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <memory>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <google/protobuf/descriptor.pb.h>
@@ -287,7 +292,7 @@ void appendStructuredSampleUInt32Vector(
     }
 }
 
-StructuredSampleStorage parseStructuredSample(const std::string& sample)
+StructuredSampleStorage parseStructuredSample(const std::string& sample, size_t* remainingLanes = nullptr)
 {
     const auto* cursor = reinterpret_cast<const unsigned char*>(sample.data());
     const auto* end = cursor + sample.size();
@@ -301,6 +306,16 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
     appendStructuredSampleUInt32Vector(cursor, end, fieldIdsSize, storage.fieldIds);
     appendStructuredSampleUInt32Vector(cursor, end, fieldTypesSize, storage.fieldTypes);
     appendStructuredSampleUInt32Vector(cursor, end, fieldLengthsSize, storage.fieldLengths);
+    // Every value needs at least four 32-bit header words. Check before reserve.
+    if (fieldCount > static_cast<size_t>(end - cursor) / 16) {
+        throw std::invalid_argument("Invalid structured field count");
+    }
+    if (remainingLanes != nullptr) {
+        if (*remainingLanes < 3 || fieldCount > *remainingLanes - 3) {
+            throw std::length_error("Too many structured validation inputs");
+        }
+        *remainingLanes -= 3 + fieldCount;
+    }
     storage.valueStreams.reserve(fieldCount);
 
     for (uint32_t i = 0; i < fieldCount; ++i) {
@@ -309,7 +324,10 @@ StructuredSampleStorage parseStructuredSample(const std::string& sample)
         field.kind = static_cast<int>(readStructuredSampleUInt32(cursor, end));
         uint32_t dataSize = readStructuredSampleUInt32(cursor, end);
         uint32_t lengthsSize = readStructuredSampleUInt32(cursor, end);
-        requireStructuredSampleBytes(cursor, end, dataSize + lengthsSize);
+        requireStructuredSampleBytes(cursor, end, dataSize);
+        if (lengthsSize > static_cast<size_t>(end - cursor) - dataSize) {
+            throw std::invalid_argument("Truncated structured lengths");
+        }
 
         switch (field.kind) {
             case 1:
@@ -1057,6 +1075,430 @@ std::vector<std::string> trainStructuredProto(
         graphs.emplace_back(std::move(result.serializedCompressor));
     }
     return graphs;
+}
+
+namespace {
+using validation::kMaxGraphBytes;
+using validation::kMaxLanes;
+using validation::kMaxSnapshotBytes;
+using validation::Probe;
+using validation::Stats;
+using validation::Status;
+constexpr int64_t kRawPrefixBytes = 4;
+constexpr size_t kPackedEntryBytes = 7 * sizeof(uint32_t);
+
+struct UnsupportedNativeRoute : std::runtime_error {
+    using runtime_error::runtime_error;
+};
+struct EvaluationBudgetExceeded : std::length_error {
+    using length_error::length_error;
+};
+struct EvaluationInvariant : std::runtime_error {
+    using runtime_error::runtime_error;
+};
+struct EvaluationTimerFailure : std::runtime_error {
+    using runtime_error::runtime_error;
+};
+
+// Validate the current snapshot grammar before invoking a fitted graph. Legacy
+// frame decoding may accept an omitted outer STOP. The generated encoder always
+// writes it, and measured inputs must exhaust all three controls and all lanes.
+class SnapshotShape {
+    struct Lane {
+        const StructuredSampleFieldStorage& field;
+        size_t remaining;
+        size_t nextString = 0;
+    };
+    const StructuredSampleStorage& sample_;
+    std::unordered_map<int, Lane> lanes_;
+    // Parsed controls include a magic word and a control-kind word.
+    size_t id_ = 2, type_ = 2, length_ = 2;
+
+    void message(const google::protobuf::Descriptor& descriptor, uint32_t path, size_t depth)
+    {
+        if (depth >= kMaxStructuredSchemaDepth) throw EvaluationInvariant("Snapshot nesting limit");
+        for (;;) {
+            auto kind = sample_.fieldTypes.at(type_++);
+            if (kind == kStop) return;
+            const uint32_t id = sample_.fieldIds.at(id_++);
+            const auto* field = descriptor.FindFieldByNumber(static_cast<int>(id));
+            if (!field || static_cast<uint32_t>(field->cpp_type()) != kind)
+                throw EvaluationInvariant("Unknown snapshot field or type");
+            const auto count = field->is_repeated() ? sample_.fieldLengths.at(length_++) : 1u;
+            if (kind == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+                if (count > sample_.fieldTypes.size() - type_)
+                    throw EvaluationInvariant("Invalid snapshot child count");
+                auto child = structuredExtendPathHash(path, id);
+                for (uint32_t i = 0; i < count; ++i) message(*field->message_type(), child, depth + 1);
+                continue;
+            }
+            auto& lane = lanes_.at(structuredFieldTag(path, id));
+            if (kind != static_cast<uint32_t>(lane.field.kind))
+                throw EvaluationInvariant("Wrong snapshot field tag");
+            if (kind == google::protobuf::FieldDescriptor::CPPTYPE_STRING) {
+                for (uint32_t i = 0; i < count; ++i) {
+                    auto n = sample_.fieldLengths.at(length_++);
+                    if (n > lane.remaining || n != lane.field.lengths.at(lane.nextString++))
+                        throw EvaluationInvariant("Invalid snapshot string extent");
+                    lane.remaining -= n;
+                }
+            } else {
+                if (count > lane.remaining) throw EvaluationInvariant("Invalid snapshot field count");
+                lane.remaining -= count;
+            }
+        }
+    }
+
+ public:
+    SnapshotShape(const StructuredSampleStorage& sample, const google::protobuf::Descriptor& descriptor)
+        : sample_(sample)
+    {
+        for (const auto& field : sample.valueStreams) {
+            // A lane stores either numeric elements, bool bytes, or concatenated string bytes.
+            size_t remaining = field.values32.size() + field.values64.size() + field.bytes.size();
+            if (field.tag <= 0 || !lanes_.emplace(field.tag, Lane{field, remaining}).second)
+                throw EvaluationInvariant("Invalid snapshot field tag");
+        }
+        message(descriptor, kStructuredRootPathHash, 0);
+        if (id_ != sample.fieldIds.size() || type_ != sample.fieldTypes.size() ||
+            length_ != sample.fieldLengths.size())
+            throw EvaluationInvariant("Trailing snapshot controls");
+        for (const auto& entry : lanes_) {
+            auto& lane = entry.second;
+            if (lane.remaining || lane.nextString != lane.field.lengths.size())
+                throw EvaluationInvariant("Unconsumed snapshot values");
+        }
+    }
+};
+
+struct PreparedValidationSample {
+    StructuredSampleStorage storage;
+    std::vector<Input> inputs;  // exclusively borrows its immovable storage
+    size_t wireBytes = 0;
+    std::string expectedWire;  // default graph canonical reference, untimed
+};
+struct ValidationLimits {
+    size_t maxWireBytes, maxPackedBytes, maxWorkingBytes;
+};
+
+size_t requirePackedBudget(const std::string& frame, size_t inputs, ValidationLimits limits)
+{
+    auto exact = ZL_getCompressedSize(frame.data(), frame.size());
+    if (ZL_isError(exact) || ZL_validResult(exact) != frame.size())
+        throw EvaluationInvariant("validation frame extent");
+    FrameInfo info(frame);
+    // These are final stream limits. Codec intermediate allocations are separate.
+    size_t capacity = std::min({limits.maxPackedBytes, limits.maxWorkingBytes, limits.maxWireBytes / 4});
+    const auto available = capacity;
+    auto count = info.numOutputs();
+    if (count != inputs) throw EvaluationInvariant("validation typed arity");
+    if (capacity < sizeof(uint32_t) || count > (capacity - sizeof(uint32_t)) / kPackedEntryBytes)
+        throw UnsupportedNativeRoute("validation typed output directory");
+    capacity -= sizeof(uint32_t) + count * kPackedEntryBytes;
+    for (size_t i = 0; i < count; i++) {
+        auto n = info.outputContentSize(i);
+        if (n > capacity) throw UnsupportedNativeRoute("validation typed payload budget");
+        capacity -= n;
+        if (info.outputType(i) == Type::String) {
+            auto el = ZL_FrameInfo_getNumElts(info.get(), static_cast<int>(i));
+            if (ZL_isError(el) || ZL_validResult(el) > capacity / sizeof(uint32_t))
+                throw UnsupportedNativeRoute("validation typed string length budget");
+            capacity -= ZL_validResult(el) * sizeof(uint32_t);
+        } else if (info.outputType(i) != Type::Numeric) {
+            throw EvaluationInvariant("validation typed structured output kind");
+        }
+    }
+    return available - capacity;
+}
+
+using DecodedValidationFrame = ::openzl::jni::TypedFrame;
+std::unique_ptr<DecodedValidationFrame> inflateValidation(std::string frame, size_t inputs,
+                                                          ValidationLimits limits)
+{
+    // Same packed directory budget, decoder and idle lease thresholds as openTypedFrame.
+    const size_t packed = requirePackedBudget(frame, inputs, limits);
+    auto decoded = std::make_unique<DecodedValidationFrame>(std::move(frame), inputs);
+    decoded->reusable = packed <= 256 * 1024 && decoded->input.size() <= 64 * 1024 && inputs <= 64;
+    return decoded;
+}
+void requireTypedIdentity(const PreparedValidationSample& sample, const DecodedValidationFrame& decoded)
+{
+    auto& out = decoded.outputs;
+    if (out.size() != sample.inputs.size()) throw EvaluationInvariant("validation typed arity");
+    for (size_t i = 0; i < out.size(); i++) {
+        auto& a = sample.inputs[i];
+        auto& b = out[i];
+        if (a.type() != b.type() || a.contentSize() != b.contentSize() || a.numElts() != b.numElts())
+            throw EvaluationInvariant("validation typed output shape");
+        if (a.type() != Type::String && a.eltWidth() != b.eltWidth())
+            throw EvaluationInvariant("validation typed width");
+        if (a.contentSize() && std::memcmp(a.ptr(), b.ptr(), a.contentSize()) != 0)
+            throw EvaluationInvariant("validation typed output order or content");
+        if (a.type() == Type::String && a.numElts() &&
+            std::memcmp(a.stringLens(), b.stringLens(), a.numElts() * sizeof(uint32_t)) != 0)
+            throw EvaluationInvariant("validation typed length content/order");
+        // Metadata can be omitted by a graph. If present, require the original tag.
+        auto in = a.getIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID);
+        auto got = b.getIntMetadata(ZL_CLUSTERING_TAG_METADATA_ID);
+        if (got.has_value() && (!in.has_value() || got.value() != in.value()))
+            throw EvaluationInvariant("validation typed tag identity");
+    }
+}
+
+#if defined(__linux__)
+int64_t validationThreadCpuNanos()
+{
+    struct timespec t{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t) != 0 || t.tv_sec < 0 || t.tv_nsec < 0 ||
+        t.tv_nsec >= 1000000000L ||
+        uint64_t(t.tv_sec) > uint64_t(std::numeric_limits<int64_t>::max() - t.tv_nsec) / 1000000000ULL)
+        throw EvaluationTimerFailure("validation thread CPU clock");
+    return int64_t(t.tv_sec) * 1000000000LL + t.tv_nsec;
+}
+template <class F>
+auto measureValidation(F&& f, int64_t& cpu, int64_t& wall)
+{
+    // The end points deliberately exclude typed-result checks and clearing
+    // the caller's output owner. No Java calls or JNI array access occur here.
+    auto wallStart = std::chrono::steady_clock::now();
+    auto cpuStart = validationThreadCpuNanos();
+    auto value = f();
+    auto cpuEnd = validationThreadCpuNanos();
+    auto wallEnd = std::chrono::steady_clock::now();
+    auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(wallEnd - wallStart).count();
+    if (cpuEnd <= cpuStart || elapsed <= 0 || cpuEnd - cpuStart > elapsed)
+        throw EvaluationTimerFailure("validation clock interval");
+    cpu = validation::add(cpu, cpuEnd - cpuStart);
+    wall = validation::add(wall, elapsed);
+    return value;
+}
+#endif
+
+class StructuredValidationBackend {
+ public:
+    StructuredValidationBackend(google::protobuf::Message& prototype, std::vector<std::string> raw,
+                                const std::vector<size_t>& sizes,
+                                const std::vector<std::optional<std::string>>& graphs,
+                                ValidationLimits limits)
+        : prototype_(prototype), graphs_(graphs), limits_(limits), frameSizes_(graphs.size())
+    {
+        if (raw.size() != sizes.size()) throw EvaluationInvariant("validation sample/wire arity");
+        size_t bytes = 0, wire = 0, lanes = kMaxLanes;
+        samples_.reserve(raw.size());
+        for (size_t i = 0; i < raw.size(); i++) {
+            if (raw[i].size() > kMaxSnapshotBytes - bytes || sizes[i] > kMaxSnapshotBytes - wire ||
+                sizes[i] > limits.maxWireBytes)
+                throw EvaluationInvariant("validation retained budget");
+            bytes += raw[i].size();
+            wire += sizes[i];
+
+            // Reserve whole sample vector first; no subsequent movement of borrowed owners.
+            samples_.emplace_back();
+            auto& dst = samples_.back();
+            try {
+                dst.storage = parseStructuredSample(raw[i], &lanes);
+            } catch (const std::length_error&) {
+                throw EvaluationBudgetExceeded("Snapshot lane budget");
+            } catch (const std::runtime_error&) {
+                throw EvaluationInvariant("Invalid structured snapshot");
+            } catch (const std::invalid_argument&) {
+                throw EvaluationInvariant("Invalid structured snapshot header");
+            }
+            SnapshotShape shape(dst.storage, *prototype_.GetDescriptor());
+            dst.inputs = buildStructuredInputs(dst.storage);
+            dst.wireBytes = sizes[i];
+            std::string().swap(raw[i]);
+        }
+    }
+    StructuredValidationBackend(const StructuredValidationBackend&) = delete;
+    StructuredValidationBackend& operator=(const StructuredValidationBackend&) = delete;
+    Probe probe(int index)
+    {
+        bool encodeStage = true;
+        try {
+            auto cc = makeCompressor(index);
+            int64_t bytes = 0, raw = 0;
+            std::vector<std::string> frames;
+            frames.reserve(samples_.size());
+            auto& sizes = frameSizes_.at(size_t(index));
+            sizes.clear();
+            sizes.reserve(samples_.size());
+            for (auto& sample : samples_) {
+                auto frame = cc->compress(sample.inputs);
+                sizes.push_back(frame.size());
+                bool fallback = frame.size() >= sample.wireBytes;
+                raw += fallback;
+                bytes = validation::add(
+                        bytes, int64_t(fallback ? sample.wireBytes + kRawPrefixBytes : frame.size()));
+                // No retained raw candidate frame; existing reference's zero-raw
+                // guard means a raw challenger cannot be adopted in this scope.
+                frames.push_back(fallback ? std::string{} : std::move(frame));
+            }
+            if (raw) return {Status::RawFallback, bytes, raw};
+            encodeStage = false;
+            for (size_t i = 0; i < samples_.size(); i++) {
+                auto& sample = samples_[i];
+                auto decoded = inflateValidation(std::move(frames[i]), sample.inputs.size(), limits_);
+                requireTypedIdentity(sample, *decoded);
+                std::string wire;
+                reconstructStructuredProtoTo(decoded->outputs, prototype_, wire, limits_.maxWireBytes,
+                                             limits_.maxWorkingBytes);
+                if (index == 0) {
+                    // A canonical encoding may differ in size from the producer's original wire.
+                    if (wire.size() != sample.wireBytes)
+                        throw UnsupportedNativeRoute("validation canonical wire extent differs");
+                    sample.expectedWire = std::move(wire);
+                } else if (wire != sample.expectedWire) {
+                    // Both messages were reconstructed by the same canonical operation.
+                    throw EvaluationInvariant("validation message mismatch");
+                }
+            }
+            return {Status::Valid, bytes, 0};
+        } catch (const UnsupportedNativeRoute&) {
+            return {Status::UnsupportedRoute, -1, -1};
+        } catch (const EvaluationInvariant&) {
+            return {Status::InvariantFailure, -1, -1};
+        } catch (const openzl::Exception& e) {
+            // Allocation failures, unknown errors and any decode failure invalidate the whole round.
+            if (!encodeStage || !e.code().has_value() || e.code().value() == ZL_ErrorCode_allocation)
+                return {Status::BackendFailure, -1, -1};
+            return {Status::GraphRejected, -1, -1};
+        } catch (const std::exception&) {
+            return {Status::BackendFailure, -1, -1};
+        }
+    }
+    Stats run(int index, int passes)
+    {
+#if defined(__linux__)
+        try {
+            auto cc = makeCompressor(index);
+            auto& sizes = frameSizes_.at(size_t(index));
+            // New compressor per pair side, with its own fixed unmeasured warmup.
+            for (size_t i = 0; i < samples_.size(); i++) {
+                auto frame = cc->compress(samples_[i].inputs);
+                if (frame.size() != sizes.at(i))
+                    throw EvaluationInvariant("validation warm frame size changed");
+                auto decoded = inflateValidation(std::move(frame), samples_[i].inputs.size(), limits_);
+                requireTypedIdentity(samples_[i], *decoded);
+            }
+            Stats result{Status::Valid, 0, 0, 0, 0, 0, 0, 0};
+            for (int p = 0; p < passes; p++) {
+                int64_t cohortBytes = 0;
+                for (size_t i = 0; i < samples_.size(); i++) {
+                    const auto& sample = samples_[i];
+                    auto frame = measureValidation([&] { return cc->compress(sample.inputs); },
+                                                   result.encodeCpu, result.encodeWall);
+                    if (frame.size() != sizes.at(i) || frame.size() >= sample.wireBytes)
+                        throw EvaluationInvariant("validation measured frame changed");
+                    const auto compressedBytes = frame.size();
+                    auto decoded = measureValidation(
+                            [&] {
+                                return inflateValidation(std::move(frame), sample.inputs.size(), limits_);
+                            },
+                            result.decodeCpu, result.decodeWall);
+                    requireTypedIdentity(sample, *decoded);  // outside both clocks
+                    result.ops = validation::add(result.ops, 1);
+                    cohortBytes = validation::add(cohortBytes, int64_t(compressedBytes));
+                }
+                if (p == 0)
+                    result.bytes = cohortBytes;
+                else if (cohortBytes != result.bytes)
+                    throw EvaluationInvariant("validation repeated byte instability");
+            }
+            return result;
+        } catch (const EvaluationTimerFailure&) {
+            Stats x;
+            x.status = Status::TimerFailure;
+            return x;
+        } catch (const UnsupportedNativeRoute&) {
+            Stats x;
+            x.status = Status::UnsupportedRoute;
+            return x;
+        } catch (const EvaluationInvariant&) {
+            Stats x;
+            x.status = Status::InvariantFailure;
+            return x;
+        } catch (const std::exception&) {
+            Stats x;
+            x.status = Status::BackendFailure;
+            return x;
+        }
+#else
+        (void)index;
+        (void)passes;
+        Stats x;
+        x.status = Status::UnsupportedPlatform;
+        return x;
+#endif
+    }
+
+ private:
+    std::unique_ptr<StructuredProtoCompressor> makeCompressor(int index) const
+    {
+        const auto& graph = graphs_.at(size_t(index));
+        if (graph.has_value()) return std::make_unique<StructuredProtoCompressor>(*graph);
+        return std::make_unique<StructuredProtoCompressor>(*prototype_.GetDescriptor());
+    }
+    google::protobuf::Message& prototype_;
+    const std::vector<std::optional<std::string>>& graphs_;
+    ValidationLimits limits_;
+    std::vector<PreparedValidationSample> samples_;
+    std::vector<std::vector<size_t>> frameSizes_;
+};
+}  // namespace
+
+std::vector<int64_t> evaluateStructuredNativeValidation(
+        google::protobuf::Message& prototype,
+        std::vector<std::string> snapshots,
+        const std::vector<size_t>& wireSizes,
+        const std::vector<std::optional<std::string>>& graphs,
+        const validation::Plan& plan,
+        size_t maxWire,
+        size_t maxWorking,
+        size_t maxPacked)
+{
+    if (snapshots.size() > size_t(validation::kMaxSamples) ||
+        graphs.size() > size_t(validation::kMaxGraphs)) {
+        validation::Batch rejected;
+        rejected.samples = plan.samples;
+        rejected.status = Status::BudgetExceeded;
+        return validation::flatten(rejected);
+    }
+
+    validation::Batch rejected;
+    rejected.samples = plan.samples;
+    rejected.status = validation::planStatus(plan, rejected.passes);
+    if (rejected.status != Status::Valid) return validation::flatten(rejected);
+#if !defined(__linux__)
+    rejected.status = Status::UnsupportedPlatform;
+    return validation::flatten(rejected);
+#else
+    try {
+        if (snapshots.size() != size_t(plan.samples) || graphs.size() != size_t(plan.graphs) ||
+            graphs.empty() || graphs[0].has_value() || maxPacked < 4 || maxPacked > maxWorking)
+            throw EvaluationInvariant("validation graph/default/limits");
+        size_t total = 0;
+        std::unordered_set<std::string_view> unique;
+        for (size_t i = 1; i < graphs.size(); i++) {
+            const auto& g = graphs[i];
+            if (!g || g->empty() || g->size() > kMaxGraphBytes - total || !unique.insert(*g).second)
+                throw EvaluationInvariant("validation graph identity/budget");
+            total += g->size();
+        }
+        StructuredValidationBackend backend(prototype, std::move(snapshots), wireSizes, graphs,
+                                            {maxWire, maxPacked, maxWorking});
+        return validation::flatten(validation::runBatch(plan, backend));
+    } catch (const EvaluationBudgetExceeded&) {
+        rejected.status = Status::BudgetExceeded;
+    } catch (const EvaluationInvariant&) {
+        rejected.status = Status::InvalidInput;
+    } catch (const std::out_of_range&) {
+        rejected.status = Status::InvalidInput;
+    } catch (const std::exception&) {
+        rejected.status = Status::BackendFailure;
+    }
+    return validation::flatten(rejected);
+#endif
 }
 
 } // namespace openzl::protobuf
