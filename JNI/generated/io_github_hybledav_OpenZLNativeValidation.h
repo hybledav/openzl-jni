@@ -7,20 +7,12 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-#undef io_github_hybledav_OpenZLNativeValidation_MAGIC
-#define io_github_hybledav_OpenZLNativeValidation_MAGIC 1514947926LL
-#undef io_github_hybledav_OpenZLNativeValidation_VERSION
-#define io_github_hybledav_OpenZLNativeValidation_VERSION 1LL
 #undef io_github_hybledav_OpenZLNativeValidation_BLOCKS
 #define io_github_hybledav_OpenZLNativeValidation_BLOCKS 6L
 #undef io_github_hybledav_OpenZLNativeValidation_MAX_SAMPLES
 #define io_github_hybledav_OpenZLNativeValidation_MAX_SAMPLES 500L
 #undef io_github_hybledav_OpenZLNativeValidation_MAX_GRAPHS
 #define io_github_hybledav_OpenZLNativeValidation_MAX_GRAPHS 130L
-#undef io_github_hybledav_OpenZLNativeValidation_MAX_SNAPSHOT_BYTES
-#define io_github_hybledav_OpenZLNativeValidation_MAX_SNAPSHOT_BYTES 67108864LL
-#undef io_github_hybledav_OpenZLNativeValidation_MAX_GRAPH_BYTES
-#define io_github_hybledav_OpenZLNativeValidation_MAX_GRAPH_BYTES 16777216LL
 /*
  * Class:     io_github_hybledav_OpenZLNativeValidation
  * Method:    evaluateNative

@@ -14,9 +14,18 @@ import java.util.Objects;
  * reconstruction. The current backend returns UNSUPPORTED_PLATFORM outside Linux.
  */
 public final class OpenZLNativeValidation {
-    static final long MAGIC = 0x5A4C4556L, VERSION = 1;
     public static final int BLOCKS = 6, MAX_SAMPLES = 500, MAX_GRAPHS = 130;
-    public static final long MAX_SNAPSHOT_BYTES = 64L << 20, MAX_GRAPH_BYTES = 16L << 20;
+    static final long MAGIC, VERSION;
+    public static final long MAX_SNAPSHOT_BYTES, MAX_GRAPH_BYTES;
+
+    // javac -h emits different long literal suffixes on Windows and Unix. Keep these Java
+    // values out of the generated C header without changing their types or arithmetic.
+    static {
+        MAGIC = 0x5A4C4556L;
+        VERSION = 1L;
+        MAX_SNAPSHOT_BYTES = 64L << 20;
+        MAX_GRAPH_BYTES = 16L << 20;
+    }
 
     private OpenZLNativeValidation() {}
 
