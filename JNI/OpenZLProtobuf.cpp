@@ -1,4 +1,5 @@
 #include "OpenZLProtobuf.h"
+#include "generated/io_github_hybledav_OpenZLNativeValidation.h"
 #include "OpenZLLegacyJni.h"
 #include "OpenZLNativeSupport.h"
 #include "OpenZLTypedFrame.h"
@@ -2357,6 +2358,139 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_io_github_hybledav_OpenZLStructured
     }
 } catch (...) {
     translateOpenZLException(env, "compressStructuredSample");
+    return nullptr;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL Java_io_github_hybledav_OpenZLNativeValidation_evaluateNative(
+        JNIEnv* env, jclass, jobjectArray samples, jintArray wireSizes, jobjectArray graphArray,
+        jint incumbent, jboolean disjoint, jstring messageType, jint maxWireBytes, jlong maxWorkingBytes,
+        jint maxPackedBytes) try {
+    namespace eval = openzl::protobuf::validation;
+    constexpr size_t kSnapshotCap = eval::kMaxSnapshotBytes;
+    constexpr size_t kGraphCap = eval::kMaxGraphBytes;
+    if (!samples || !wireSizes || !graphArray || maxWireBytes < 0 || maxWorkingBytes < 0 ||
+        maxPackedBytes < 4 || maxPackedBytes > maxWorkingBytes ||
+        static_cast<uint64_t>(maxWorkingBytes) > std::numeric_limits<size_t>::max()) {
+        throwIllegalArgument(env, "Invalid native validation input/budget");
+        return nullptr;
+    }
+    const jsize n = env->GetArrayLength(samples), g = env->GetArrayLength(graphArray);
+    eval::Plan plan{n, g, incumbent, disjoint != JNI_FALSE};
+    int passes = 0;
+    const auto allowed = eval::planStatus(plan, passes);
+    const auto send = [env](const std::vector<int64_t>& values) -> jlongArray {
+        static_assert(sizeof(jlong) == sizeof(int64_t), "validation result width");
+        if (values.size() > size_t(std::numeric_limits<jsize>::max())) {
+            throwIllegalState(env, "Native validation result extent");
+            return nullptr;
+        }
+        auto array = env->NewLongArray(static_cast<jsize>(values.size()));
+        if (!array || env->ExceptionCheck()) return nullptr;
+        // Exact C++ int64_t and jlong can be different typedefs. Copy typed
+        // values rather than relying on pointer aliasing.
+        std::vector<jlong> copy(values.begin(), values.end());
+        env->SetLongArrayRegion(array, 0, static_cast<jsize>(copy.size()), copy.data());
+        return env->ExceptionCheck() ? nullptr : array;
+    };
+    if (allowed != eval::Status::Valid) {
+        eval::Batch decline;
+        decline.status = allowed;
+        decline.samples = n;
+        decline.passes = passes;
+        return send(eval::flatten(decline));
+    }
+#if !defined(__linux__)
+    eval::Batch unsupported;
+    unsupported.status = eval::Status::UnsupportedPlatform;
+    unsupported.samples = n;
+    return send(eval::flatten(unsupported));
+#else
+    if (env->GetArrayLength(wireSizes) != n) {
+        throwIllegalArgument(env, "Native validation wire arity");
+        return nullptr;
+    }
+
+    std::string type = requireMessageType(env, messageType);
+    if (env->ExceptionCheck()) return nullptr;
+    if (!DescriptorRegistry::instance().hasStructuredType(type)) {
+        throwIllegalArgument(env, "Unknown structured protobuf validation type");
+        return nullptr;
+    }
+    std::vector<jint> sizes(static_cast<size_t>(n));
+    env->GetIntArrayRegion(wireSizes, 0, n, sizes.data());
+    if (env->ExceptionCheck()) return nullptr;
+    std::vector<size_t> wire;
+    wire.reserve(static_cast<size_t>(n));
+    size_t wireTotal = 0;
+    for (auto size : sizes) {
+        if (size < 0 || size > maxWireBytes || size_t(size) > kSnapshotCap - wireTotal) {
+            throwIllegalArgument(env, "Native validation wire budget");
+            return nullptr;
+        }
+        wireTotal += size_t(size);
+        wire.push_back(size_t(size));
+    }
+    std::vector<std::string> owned;
+    owned.reserve(static_cast<size_t>(n));
+    size_t total = 0;
+    for (jsize i = 0; i < n; i++) {
+        auto input = static_cast<jbyteArray>(env->GetObjectArrayElement(samples, i));
+        if (!input) {
+            if (!env->ExceptionCheck()) throwIllegalArgument(env, "Missing validation sample");
+            return nullptr;
+        }
+        auto len = env->GetArrayLength(input);
+        if (len < 16 || size_t(len) > kSnapshotCap - total) {
+            env->DeleteLocalRef(input);
+            throwIllegalArgument(env, "Native validation sample budget");
+            return nullptr;
+        }
+        total += size_t(len);
+        owned.push_back(copyArray(env, input));
+        env->DeleteLocalRef(input);
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    std::vector<std::optional<std::string>> graphs;
+    graphs.reserve(static_cast<size_t>(g));
+    if (eval::planStatus(plan, passes, total) != eval::Status::Valid) {
+        eval::Batch decline;
+        decline.status = eval::Status::BudgetExceeded;
+        decline.samples = n;
+        return send(eval::flatten(decline));
+    }
+    total = 0;
+    for (jsize i = 0; i < g; i++) {
+        auto input = static_cast<jbyteArray>(env->GetObjectArrayElement(graphArray, i));
+        if (env->ExceptionCheck()) return nullptr;
+        if (!input) {
+            if (i != 0) {
+                throwIllegalArgument(env, "Missing validation graph");
+                return nullptr;
+            }
+            graphs.emplace_back(std::nullopt);
+            continue;
+        }
+        auto len = env->GetArrayLength(input);
+        if (i == 0 || len <= 0 || size_t(len) > kGraphCap - total) {
+            env->DeleteLocalRef(input);
+            throwIllegalArgument(env, "Native validation graph budget");
+            return nullptr;
+        }
+        total += size_t(len);
+        graphs.emplace_back(copyArray(env, input));
+        env->DeleteLocalRef(input);
+        if (env->ExceptionCheck()) return nullptr;
+    }
+    // All byte data is now owned by this native call. No input arrays are pinned.
+    // The following function never calls Java; clocks cover only native codec work.
+    auto& prototype = reusableMessage(type);
+    auto result = openzl::protobuf::evaluateStructuredNativeValidation(
+            prototype, std::move(owned), wire, graphs, plan, size_t(maxWireBytes), size_t(maxWorkingBytes),
+            size_t(maxPackedBytes));
+    return send(result);
+#endif
+} catch (...) {
+    translateOpenZLException(env, "evaluateStructuredNativeValidation");
     return nullptr;
 }
 

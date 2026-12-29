@@ -1,5 +1,7 @@
 #pragma once
 
+#include "NativeValidationBatch.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -99,5 +101,16 @@ std::vector<std::string> trainStructuredProto(
         size_t sampleCount,
         const std::function<std::string(size_t)>& readSample,
         const StructuredProtoTrainingOptions& options);
+
+// All buffers and graph bytes are native-owned for the duration of the batch.
+std::vector<int64_t> evaluateStructuredNativeValidation(
+        google::protobuf::Message& prototype,
+        std::vector<std::string> snapshots,
+        const std::vector<size_t>& wireSizes,
+        const std::vector<std::optional<std::string>>& graphs,
+        const validation::Plan& plan,
+        size_t maxWire,
+        size_t maxWorking,
+        size_t maxPacked);
 
 } // namespace openzl::protobuf
